@@ -1,0 +1,16 @@
+# Xcode
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+.build/
+
+# Graphify
+graphify-out/
+
+# Local tooling
+.claude/
+CLAUDE.md
+
+# macOS
+.DS_Store

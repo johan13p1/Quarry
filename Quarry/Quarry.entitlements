@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Ohne dieses Entitlement weist die Hardened Runtime den Zugriff auf das
+	     Mikrofon ab, bevor macOS überhaupt einen Freigabedialog zeigt. Und was
+	     nie gefragt hat, führen die Systemeinstellungen auch nicht in der Liste
+	     unter „Mikrofon“ auf — die App ist dort dann schlicht nicht zu finden.
+	     Die App-Sandbox ist aus, deren eigener Schlüssel gehört hier also nicht
+	     hinein. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

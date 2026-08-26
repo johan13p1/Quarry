@@ -1,0 +1,556 @@
+import Foundation
+import Observation
+
+/// Zentraler Zustand der App. Hält Projekte, Konversationen, Modelle und
+/// Einstellungen und schreibt Änderungen zurück auf die Platte.
+@Observable
+@MainActor
+final class AppState {
+    var projects: [Project] = []
+    var conversations: [Conversation] = []
+    var models: [ModelProfile] = []
+    var selectedConversationID: UUID?
+
+    // Modell, Berechtigung und Agent-Modus gehören je Chat. Die drei
+    // folgenden Variablen sind Durchgriffe auf den ausgewählten Chat, damit
+    // bestehender Code weiterliest wie zuvor — geschrieben wird aber in den
+    // Chat, nicht in eine globale Einstellung.
+    var selectedModelID: UUID? {
+        get { currentConversation?.modelID ?? standaloneModelID }
+        set {
+            if let idx = conversations.firstIndex(where: { $0.id == selectedConversationID }) {
+                conversations[idx].modelID = newValue
+                persistConversations()
+            }
+            standaloneModelID = newValue
+        }
+    }
+    /// Träger des Modells, solange kein Chat gewählt ist — im Betrieb kaum
+    /// erreichbar, da immer ein Chat offen ist.
+    @ObservationIgnored private var standaloneModelID: UUID?
+
+    var permissionLevel: PermissionLevel {
+        get { currentConversation?.resolvedPermissionLevel ?? .askOnWrite }
+        set {
+            guard let idx = conversations.firstIndex(where: { $0.id == selectedConversationID })
+            else { return }
+            conversations[idx].permissionLevel = newValue
+            persistConversations()
+        }
+    }
+
+    var agentModeEnabled: Bool {
+        get { currentConversation?.resolvedAgentMode ?? false }
+        set {
+            guard let idx = conversations.firstIndex(where: { $0.id == selectedConversationID })
+            else { return }
+            conversations[idx].agentModeEnabled = newValue
+            persistConversations()
+        }
+    }
+
+    /// Läuft gerade eine Agent-Schleife?
+    var isRunning = false
+    /// Startzeit des laufenden Zuges — Grundlage für die Uhr im Verlauf.
+    var runStartedAt: Date?
+    /// Token des laufenden Zuges, laufend nachgeführt.
+    var runInputTokens = 0
+    var runOutputTokens = 0
+
+    /// Was die Modelle bisher gekostet haben.
+    let usage = UsageStore()
+
+    /// Werkzeuge aus Plugin-Servern.
+    let mcp = MCPHub()
+
+    /// Die Leitung zu einem laufenden OpenClaw. Steht neben dem lokalen
+    /// Agenten, nicht an seiner Stelle: derselbe Verlauf, dieselbe Leiste,
+    /// aber die Arbeit macht drüben das Gateway.
+    let openClaw = OpenClawHub()
+
+    /// Agent-Modus: das gewählte Modell führt, die Mannschaft bekommt
+    /// Teilaufgaben ab. Der Schalter liegt je Chat — der Durchgriff darauf
+    /// steht oben bei den anderen Weiterleitungen; `agentTeam` bleibt als
+    /// Besetzung global.
+    var agentTeam: Set<UUID> = []
+    /// Anstehende Freigaben. Eine Warteschlange, kein Einzelplatz: laufen
+    /// mehrere Sub-Agents nebeneinander, fragen auch mehrere gleichzeitig —
+    /// mit einem Platz überschriebe der zweite den ersten, dessen Schleife
+    /// dann für immer wartet.
+    var approvalQueue: [ApprovalRequest] = []
+    /// Zuletzt aufgetretener Fehler, für das Banner.
+    var lastError: String?
+    /// Dialog „Modell hinzufügen“. Liegt hier statt in einer View, damit er
+    /// aus Menüs heraus zuverlässig aufgeht.
+    var showAddModel = false
+    /// Welcher Bereich im Einstellungsfenster oben steht. Liegt ebenfalls
+    /// hier, damit das Menü oben links gezielt einen aufschlagen kann — das
+    /// Fenster gehört der Szene, nicht dem Menü.
+    var settingsSection: SettingsSection = .models
+
+    private var runTask: Task<Void, Never>?
+
+    init() {
+        projects = Persistence.load([Project].self, from: Persistence.projectsFile) ?? []
+        conversations = Persistence.load([Conversation].self, from: Persistence.conversationsFile) ?? []
+        models = Persistence.load([ModelProfile].self, from: Persistence.modelsFile) ?? []
+        let settings = Persistence.load(Persistence.Settings.self, from: Persistence.settingsFile)
+            ?? Persistence.Settings()
+        selectedModelID = settings.selectedModelID ?? models.first?.id
+        agentTeam = Set(settings.agentTeam ?? [])
+        // Einmalige Übernahme: Chats aus älteren Fassungen kennen weder
+        // Berechtigung noch Agent-Modus — beide hingen bisher global hier in
+        // den Settings. Sie erben die bislang geltenden Werte, danach gilt
+        // alles je Chat. Ohne gespeicherte Settings (frische Installation)
+        // startet jeder Chat bei Read only und aus.
+        if let savedPermission = settings.permissionLevel {
+            for idx in conversations.indices where conversations[idx].permissionLevel == nil {
+                conversations[idx].permissionLevel = savedPermission
+            }
+        }
+        if let savedAgentMode = settings.agentMode, savedAgentMode {
+            for idx in conversations.indices where conversations[idx].agentModeEnabled == nil {
+                conversations[idx].agentModeEnabled = true
+            }
+        } else {
+            for idx in conversations.indices where conversations[idx].agentModeEnabled == nil {
+                conversations[idx].agentModeEnabled = false
+            }
+        }
+        selectedConversationID = conversations
+            .sorted { $0.updatedAt > $1.updatedAt }.first?.id
+    }
+
+    // MARK: - Abgeleitet
+
+    var selectedModel: ModelProfile? {
+        models.first { $0.id == selectedModelID }
+    }
+
+    /// Steht gerade eine OpenClaw-Sitzung im Fenster statt eines lokalen Chats?
+    /// Die Auswahl liegt beim Hub — hier wird sie nur abgefragt.
+    var showsOpenClaw: Bool { openClaw.selectedKey != nil }
+
+    /// Auswahl eines lokalen Chats. Geht über eine Methode, weil die beiden
+    /// Bereiche einander ausschließen: sichtbar ist immer nur einer.
+    func selectLocal(_ id: UUID?) {
+        openClaw.closeSession()
+        selectedConversationID = id
+    }
+
+    var currentConversation: Conversation? {
+        conversations.first { $0.id == selectedConversationID }
+    }
+
+    var currentProject: Project? {
+        guard let projectID = currentConversation?.projectID else { return nil }
+        return projects.first { $0.id == projectID }
+    }
+
+    /// Arbeitsverzeichnis für Befehle und relative Pfade.
+    /// Es begrenzt nichts — absolute Pfade gehen überallhin.
+    var workingDirectory: URL {
+        currentProject?.folderURL ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    var workingDirectoryLabel: String {
+        let url = workingDirectory
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return url.path == home ? "~" : url.lastPathComponent
+    }
+
+    /// Chats eines Projekts, neueste zuerst.
+    func conversations(in projectID: UUID?) -> [Conversation] {
+        conversations
+            .filter { $0.projectID == projectID }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Chats ohne Projekt — nur sichtbar, wenn es welche gibt.
+    var looseConversations: [Conversation] {
+        conversations(in: nil)
+    }
+
+    var sortedProjects: [Project] {
+        projects.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    // MARK: - Projekte
+
+    @discardableResult
+    func newProject(name: String = Project.defaultName) -> Project {
+        let project = Project(name: name)
+        projects.append(project)
+        persistProjects()
+        return project
+    }
+
+    func renameProject(_ id: UUID, to name: String) {
+        guard let idx = projects.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        projects[idx].name = trimmed
+        persistProjects()
+    }
+
+    func setFolder(_ url: URL?, for projectID: UUID) {
+        guard let idx = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        projects[idx].folderPath = url?.path
+        persistProjects()
+    }
+
+    func toggleExpansion(_ projectID: UUID) {
+        guard let idx = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        projects[idx].isExpanded.toggle()
+        persistProjects()
+    }
+
+    /// Löscht das Projekt und alle Chats darin.
+    func deleteProject(_ id: UUID) {
+        let doomed = conversations.filter { $0.projectID == id }.map(\.id)
+        conversations.removeAll { $0.projectID == id }
+        projects.removeAll { $0.id == id }
+        if let selected = selectedConversationID, doomed.contains(selected) {
+            selectedConversationID = conversations.first?.id
+        }
+        persistProjects()
+        persistConversations()
+    }
+
+    // MARK: - Konversationen
+
+    @discardableResult
+    func newConversation(in projectID: UUID? = nil) -> Conversation {
+        var convo = Conversation()
+        convo.modelID = selectedModelID
+        // Neue Chats fangen klein an: nichts schreiben, keine Mannschaft.
+        // Beides liegt je Chat und wird hier bewusst nicht geerbt.
+        convo.permissionLevel = .readOnly
+        convo.agentModeEnabled = false
+        convo.projectID = projectID ?? currentConversation?.projectID
+        conversations.insert(convo, at: 0)
+        selectLocal(convo.id)
+        if let projectID = convo.projectID,
+           let idx = projects.firstIndex(where: { $0.id == projectID }),
+           !projects[idx].isExpanded {
+            projects[idx].isExpanded = true
+            persistProjects()
+        }
+        persistConversations()
+        return convo
+    }
+
+    func deleteConversation(_ id: UUID) {
+        conversations.removeAll { $0.id == id }
+        if selectedConversationID == id {
+            selectedConversationID = conversations.first?.id
+        }
+        persistConversations()
+    }
+
+    /// Benennt einen Chat um. Danach lässt `retitleIfNeeded` den Titel in Ruhe.
+    func renameConversation(_ id: UUID, to title: String) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        conversations[idx].title = trimmed
+        persistConversations()
+    }
+
+    func move(_ conversationID: UUID, to projectID: UUID?) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        conversations[idx].projectID = projectID
+        persistConversations()
+    }
+
+    func append(_ message: ChatMessage, to conversationID: UUID) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        conversations[idx].messages.append(message)
+        conversations[idx].updatedAt = Date()
+        conversations[idx].retitleIfNeeded()
+        persistConversations()
+    }
+
+    /// Ersetzt die letzte Assistenten-Nachricht oder hängt eine neue an.
+    /// Wird beim Streaming pro Aktualisierung aufgerufen.
+    func upsertStreamingAssistant(_ message: ChatMessage, in conversationID: UUID) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        if let last = conversations[idx].messages.indices.last,
+           conversations[idx].messages[last].id == message.id {
+            conversations[idx].messages[last] = message
+        } else {
+            conversations[idx].messages.append(message)
+        }
+        conversations[idx].updatedAt = Date()
+    }
+
+    /// Anzahl Nachrichten in einer Konversation — Marke für `stampRunSummary`.
+    func messageCount(in conversationID: UUID) -> Int {
+        conversations.first { $0.id == conversationID }?.messages.count ?? 0
+    }
+
+    /// Schreibt Dauer und Token eines Zuges an die Nachricht, mit der er endete.
+    /// Läuft auch nach Abbruch und Fehler — dann steht dort eben, wie lange
+    /// es bis dahin gedauert hat.
+    ///
+    /// `after` ist die Marke vom Anfang des Zuges. Ohne sie bekäme bei einem
+    /// Fehler vor der ersten Antwort der vorherige Zug eine falsche Dauer
+    /// verpasst.
+    func stampRunSummary(
+        seconds: TimeInterval, tokens: Int, in conversationID: UUID, after mark: Int
+    ) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationID }),
+              let last = conversations[idx].messages
+                .lastIndex(where: { $0.role == .assistant }),
+              last >= mark
+        else { return }
+        conversations[idx].messages[last].duration = seconds
+        conversations[idx].messages[last].tokens = tokens > 0 ? tokens : nil
+    }
+
+    /// Schliesst Werkzeugaufrufe, auf die nie ein Ergebnis folgte.
+    ///
+    /// Beide APIs verlangen, dass unmittelbar auf jeden `tool_use` sein
+    /// `tool_result` folgt. Bricht ein Zug dazwischen ab — Stopp-Knopf,
+    /// Netzfehler, abgebrochene Leitung —, bleibt der Aufruf offen stehen,
+    /// und danach scheitert *jede* weitere Nachricht in diesem Chat mit einem
+    /// 400. Der Verlauf ist dauerhaft unbrauchbar, ohne dass man sähe warum:
+    /// Der Stopp-Knopf zerstört den Chat, den er anhalten sollte.
+    ///
+    /// Nachgetragen wird deshalb, was fehlt — im ganzen Verlauf, nicht nur am
+    /// Ende: Chats, die vor dieser Reparatur schon zerbrochen sind, werden
+    /// beim nächsten Zug wieder brauchbar. Für das Modell steht dort dann,
+    /// was auch stimmt: Der Aufruf ist nicht durchgelaufen.
+    func closeOpenToolCalls(in conversationID: UUID, note: String = "Cancelled.") {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+
+        var messages = conversations[idx].messages
+        var index = 0
+        var repaired = false
+
+        while index < messages.count {
+            guard messages[index].role == .assistant else {
+                index += 1
+                continue
+            }
+            let calls = Self.blockIDs(in: messages[index], type: "tool_use", key: "id")
+            guard !calls.isEmpty else {
+                index += 1
+                continue
+            }
+
+            let answered = index + 1 < messages.count
+                ? Self.blockIDs(in: messages[index + 1], type: "tool_result", key: "tool_use_id")
+                : []
+            let missing = calls.filter { !answered.contains($0) }
+            guard !missing.isEmpty else {
+                index += 1
+                continue
+            }
+
+            let fillIn = missing.map { ToolRunner.result(id: $0, text: note, isError: true) }
+            if !answered.isEmpty {
+                // Steht dort schon eine Ergebnisnachricht, gehören die
+                // fehlenden hinein und nicht davor: Werkzeugergebnisse müssen
+                // am Anfang ihrer Nachricht stehen, und zwei Nachrichten
+                // hintereinander wären auf zwei Wegen zu verstehen.
+                messages[index + 1].content.insert(contentsOf: fillIn, at: 0)
+            } else {
+                messages.insert(ChatMessage(role: .user, content: fillIn), at: index + 1)
+            }
+            repaired = true
+            index += 2
+        }
+
+        guard repaired else { return }
+        conversations[idx].messages = messages
+        conversations[idx].updatedAt = Date()
+    }
+
+    private static func blockIDs(in message: ChatMessage, type: String, key: String) -> [String] {
+        message.content.compactMap { block in
+            guard block["type"]?.stringValue == type,
+                  let id = block[key]?.stringValue, !id.isEmpty
+            else { return nil }
+            return id
+        }
+    }
+
+    // MARK: - Modelle
+
+    /// Legt ein Modell an. Gibt `false` zurück, wenn der Key nicht in die
+    /// Keychain geschrieben werden konnte — dann wird auch kein Eintrag
+    /// angelegt, sonst stünde da ein Modell ohne Schlüssel.
+    @discardableResult
+    func addModel(
+        id modelID: String,
+        displayName: String,
+        apiKey: String,
+        flavor: APIFlavor = .anthropic,
+        baseURL: String = "",
+        providerID: String? = nil
+    ) -> Bool {
+        let trimmedID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLabel = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Ein Ollama auf diesem Rechner will keinen Schlüssel. Ihn trotzdem
+        // zu verlangen, hielte den ganzen lokalen Teil der Landschaft draußen.
+        let needsKey = Provider.find(providerID)?.needsKey ?? true
+
+        guard !trimmedID.isEmpty else {
+            lastError = "The model ID must not be empty."
+            return false
+        }
+        guard !trimmedKey.isEmpty || !needsKey else {
+            lastError = "This provider needs an API key."
+            return false
+        }
+        let effectiveURL = trimmedURL.isEmpty
+            ? (Provider.find(providerID)?.baseURL ?? "")
+            : trimmedURL
+        if !effectiveURL.isEmpty, URL(string: effectiveURL)?.scheme == nil {
+            lastError = "The base URL needs a scheme, e.g. https://…"
+            return false
+        }
+
+        let profile = ModelProfile(
+            name: trimmedID,
+            displayName: trimmedLabel.isEmpty ? nil : trimmedLabel,
+            flavor: flavor,
+            baseURL: effectiveURL.isEmpty ? nil : effectiveURL,
+            providerID: providerID)
+
+        if !trimmedKey.isEmpty,
+           let failure = Keychain.set(trimmedKey, account: profile.keychainAccount) {
+            lastError = "Could not store the API key: \(failure)"
+            return false
+        }
+
+        models.append(profile)
+        if selectedModelID == nil { selectedModelID = profile.id }
+        persistModels()
+        persistSettings()
+        return true
+    }
+
+    func deleteModel(_ id: UUID) {
+        guard let profile = models.first(where: { $0.id == id }) else { return }
+        Keychain.delete(account: profile.keychainAccount)
+        models.removeAll { $0.id == id }
+        if selectedModelID == id { selectedModelID = models.first?.id }
+        persistModels()
+        persistSettings()
+    }
+
+    /// Stellt ein bestehendes Profil auf ein anderes Modell desselben
+    /// Endpunkts um. Der Schlüssel bleibt, wo er ist — er hängt am Profil,
+    /// nicht am Modell, und für den Anbieter ändert sich nichts.
+    func retarget(_ id: UUID, to modelID: String, displayName: String?) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        models[index].name = trimmed
+        // Einen mitgelieferten Klartextnamen übernehmen wir, einen leeren
+        // löschen wir — dann kürzt `label` die neue ID wieder selbst. Einen
+        // selbst vergebenen Namen fassen wir nicht an.
+        if let displayName {
+            let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            models[index].displayName = name.isEmpty ? nil : name
+        }
+        persistModels()
+    }
+
+    func apiKey(for profile: ModelProfile) -> String? {
+        Keychain.get(account: profile.keychainAccount)
+    }
+
+    /// Der Schlüssel, mit dem dieses Profil losfahren kann.
+    ///
+    /// `nil` heißt: einer wird gebraucht und fehlt. Ein leerer String heißt:
+    /// der Anbieter will gar keinen — lokale Server etwa weisen einen
+    /// mitgeschickten leeren Bearer teils sogar zurück.
+    func resolvedKey(for profile: ModelProfile) -> String? {
+        let stored = apiKey(for: profile)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !stored.isEmpty { return stored }
+        return (profile.provider?.needsKey ?? true) ? nil : ""
+    }
+
+    // MARK: - Mannschaft
+
+    /// Modelle, an die delegiert werden darf: alle aus der Mannschaft, die es
+    /// noch gibt und die nicht selbst das Lead-Modell sind.
+    var teamModels: [ModelProfile] {
+        guard agentModeEnabled else { return [] }
+        return models.filter { agentTeam.contains($0.id) && $0.id != selectedModelID }
+    }
+
+    func toggleTeamMembership(_ id: UUID) {
+        if agentTeam.contains(id) {
+            agentTeam.remove(id)
+        } else {
+            agentTeam.insert(id)
+        }
+        persistSettings()
+    }
+
+    // MARK: - Laufsteuerung
+
+    func setRunTask(_ task: Task<Void, Never>?) {
+        runTask = task
+    }
+
+    func cancelRun() {
+        runTask?.cancel()
+        runTask = nil
+        isRunning = false
+        runStartedAt = nil
+        // Wartende Freigaben müssen aufgelöst werden, sonst hängen die Schleifen.
+        denyAllApprovals()
+    }
+
+    // MARK: - Freigaben
+
+    /// Die Freigabe, die gerade im Dialog steht.
+    var pendingApproval: ApprovalRequest? { approvalQueue.first }
+
+    func requestApproval(_ request: ApprovalRequest) {
+        approvalQueue.append(request)
+    }
+
+    func resolveApproval(_ request: ApprovalRequest, allow: Bool) {
+        request.decide(allow)
+        approvalQueue.removeAll { $0 === request }
+    }
+
+    func denyAllApprovals() {
+        let waiting = approvalQueue
+        approvalQueue = []
+        for request in waiting { request.decide(false) }
+    }
+
+    // MARK: - Persistenz
+
+    func persistProjects() {
+        Persistence.save(projects, to: Persistence.projectsFile)
+    }
+
+    func persistConversations() {
+        Persistence.save(conversations, to: Persistence.conversationsFile)
+    }
+
+    func persistModels() {
+        Persistence.save(models, to: Persistence.modelsFile)
+    }
+
+    func persistSettings() {
+        Persistence.save(
+            Persistence.Settings(
+                selectedModelID: selectedModelID,
+                permissionLevel: permissionLevel,
+                agentMode: agentModeEnabled,
+                agentTeam: Array(agentTeam)),
+            to: Persistence.settingsFile)
+    }
+}
