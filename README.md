@@ -2,6 +2,14 @@
 
 Quarry ist ein nativer KI-Arbeitsbereich für macOS. Die App verbindet unterschiedliche Modellanbieter, lokale Modelle und MCP-Server in einer Oberfläche und kann im Agent-Modus Werkzeuge ausführen oder Teilaufgaben an weitere Modelle delegieren.
 
+## Einblicke
+
+Zum Vergrößern auf ein Bild klicken.
+
+| Arbeitsbereich | Chat und Dateiänderungen | OpenClaw-Anbindung |
+| --- | --- | --- |
+| [![Quarry-Arbeitsbereich mit Projekten und Chat-Eingabe](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Abgeschlossene Aufgabe mit kompakter Dateiübersicht](docs/screenshots/chat-and-changes.png)](docs/screenshots/chat-and-changes.png) | [![OpenClaw-Einstellungen mit verbundenem Gateway](docs/screenshots/openclaw.png)](docs/screenshots/openclaw.png) |
+
 ## Funktionen
 
 - Anthropic- und OpenAI-kompatible APIs, einschließlich lokaler Endpunkte
