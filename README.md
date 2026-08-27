@@ -1,58 +1,58 @@
 # Quarry
 
-Quarry ist ein nativer KI-Arbeitsbereich für macOS. Die App verbindet unterschiedliche Modellanbieter, lokale Modelle und MCP-Server in einer Oberfläche und kann im Agent-Modus Werkzeuge ausführen oder Teilaufgaben an weitere Modelle delegieren.
+Quarry is a native AI workspace for macOS. The app brings different model providers, local models, and MCP servers together in one interface and can run tools or delegate subtasks to other models in agent mode.
 
-## Einblicke
+## Screenshots
 
-Zum Vergrößern auf ein Bild klicken.
+Click an image to enlarge it.
 
-| Arbeitsbereich | Chat und Dateiänderungen | OpenClaw-Anbindung |
+| Workspace | Chat and file changes | OpenClaw integration |
 | --- | --- | --- |
-| [![Quarry-Arbeitsbereich mit Projekten und Chat-Eingabe](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Abgeschlossene Aufgabe mit kompakter Dateiübersicht](docs/screenshots/chat-and-changes.png)](docs/screenshots/chat-and-changes.png) | [![OpenClaw-Einstellungen mit verbundenem Gateway](docs/screenshots/openclaw.png)](docs/screenshots/openclaw.png) |
+| [![Quarry workspace with projects and chat input](docs/screenshots/workspace.png)](docs/screenshots/workspace.png) | [![Completed task with a compact file overview](docs/screenshots/chat-and-changes.png)](docs/screenshots/chat-and-changes.png) | [![OpenClaw settings with a connected gateway](docs/screenshots/openclaw.png)](docs/screenshots/openclaw.png) |
 
-## Funktionen
+## Features
 
-- Anthropic- und OpenAI-kompatible APIs, einschließlich lokaler Endpunkte
-- Modellkatalog direkt beim jeweiligen Anbieter abrufen
-- Streaming-Chats mit Bildern, PDFs, Text- und Codedateien
-- Agent-Schleife mit Datei-, Terminal- und Webwerkzeugen
-- Berechtigungsstufen: nur lesen, bei Änderungen fragen oder freigeben
-- parallele Delegation an weitere Modelle
-- MCP-Server und Werkzeuge anbinden
-- OpenClaw-Gateway und ClawHub-Skills integrieren
-- Diktat, Sprachausgabe, Kontextanzeige und lokale Nutzungsstatistik
-- Projekte und Unterhaltungen lokal verwalten
+- Anthropic- and OpenAI-compatible APIs, including local endpoints
+- Fetch the model catalog directly from each provider
+- Streaming chats with images, PDFs, text, and code files
+- Agent loop with file, terminal, and web tools
+- Permission levels: read-only, ask before changes, or allow
+- Parallel delegation to other models
+- Connect MCP servers and tools
+- Integrate the OpenClaw gateway and ClawHub skills
+- Dictation, speech output, context display, and local usage statistics
+- Manage projects and conversations locally
 
-## Technik
+## Technology
 
-- Swift und SwiftUI für macOS
-- URLSession und Server-Sent Events für Modell-Streaming
-- macOS Keychain für API-Schlüssel
-- eigene Tool- und Permission-Schicht
-- JSON-RPC für MCP sowie WebSocket-Anbindung für OpenClaw
+- Swift and SwiftUI for macOS
+- URLSession and Server-Sent Events for model streaming
+- macOS Keychain for API keys
+- Custom tool and permission layer
+- JSON-RPC for MCP and a WebSocket connection for OpenClaw
 
-API-Schlüssel werden nicht in Projektdateien gespeichert, sondern im Schlüsselbund des Macs.
+API keys are stored in the Mac's Keychain, not in project files.
 
-## Lokal bauen
+## Build locally
 
-Voraussetzungen: Xcode 26 und macOS 26.4 oder neuer.
+Requirements: Xcode 26 and macOS 26.4 or later.
 
 ```bash
 xcodebuild -project Quarry.xcodeproj -scheme Quarry -configuration Debug build
 ```
 
-Alternativ `Quarry.xcodeproj` in Xcode öffnen und das Scheme **Quarry** starten. Anschließend kann in den Einstellungen ein Modellanbieter oder ein lokaler OpenAI-kompatibler Endpunkt angelegt werden.
+Alternatively, open `Quarry.xcodeproj` in Xcode and run the **Quarry** scheme. Then add a model provider or a local OpenAI-compatible endpoint in settings.
 
-## Aufbau
+## Structure
 
 ```text
 Quarry/
-├── Agent/       Modellclients, Agent Loop, Werkzeuge, MCP und Subagents
-├── Core/        Modelle, Persistenz, Keychain, Provider und Nutzung
-├── OpenClaw/    Gateway, Sitzungen und Skill-Integration
-└── Views/       Chat, Sidebar, Composer, Einstellungen und Freigaben
+├── Agent/       Model clients, agent loop, tools, MCP, and subagents
+├── Core/        Models, persistence, Keychain, providers, and usage
+├── OpenClaw/    Gateway, sessions, and skill integration
+└── Views/       Chat, sidebar, composer, settings, and approvals
 ```
 
-## Sicherheitsmodell
+## Security model
 
-Lesende Werkzeugaufrufe sind von schreibenden und ausführenden Aktionen getrennt. Je nach gewählter Stufe fragt Quarry vor Änderungen oder Befehlen nach einer ausdrücklichen Freigabe.
+Read-only tool calls are separated from write and execution actions. Depending on the selected level, Quarry asks for explicit approval before making changes or running commands.
