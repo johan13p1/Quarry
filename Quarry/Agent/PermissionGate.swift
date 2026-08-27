@@ -17,17 +17,19 @@ final class ApprovalRequest: Identifiable {
     let isDestructiveHint: Bool
     /// Welches Modell fragt. `nil` heißt: die Hauptschleife.
     let origin: String?
+    let conversationID: UUID?
 
     private var continuation: CheckedContinuation<Bool, Never>?
 
     init(title: String, detail: String, glyph: Glyph, isDestructiveHint: Bool,
-         origin: String? = nil,
+         origin: String? = nil, conversationID: UUID? = nil,
          continuation: CheckedContinuation<Bool, Never>) {
         self.title = title
         self.detail = detail
         self.glyph = glyph
         self.isDestructiveHint = isDestructiveHint
         self.origin = origin
+        self.conversationID = conversationID
         self.continuation = continuation
     }
 

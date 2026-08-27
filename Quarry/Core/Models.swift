@@ -55,6 +55,12 @@ struct ModelProfile: Identifiable, Codable, Hashable {
     /// Optional, weil Einträge aus älteren Fassungen keinen kennen; die
     /// erkennt `provider` am Endpunkt wieder.
     var providerID: String?
+    /// Selbst gesetzte Größe des Kontextfensters. `nil` heißt: die Annahme
+    /// gilt. Optional, weil ältere Profile das Feld nicht kennen — und weil
+    /// „nicht gesetzt“ etwas anderes ist als „auf den Vorgabewert gesetzt“:
+    /// Ein Profil ohne eigenen Wert zieht später von selbst nach, wenn sich
+    /// die Annahme ändert.
+    var contextTokens: Int?
 
     var keychainAccount: String { "model-\(id.uuidString)" }
 
@@ -85,6 +91,44 @@ struct ModelProfile: Identifiable, Codable, Hashable {
             return displayName
         }
         return Self.shortLabel(for: name)
+    }
+
+    /// Die Fenstergröße, mit der gerechnet wird: die eigene, sonst die Annahme.
+    var effectiveContextTokens: Int { contextTokens ?? assumedContextTokens }
+
+    /// Ob dieser Wert geraten ist. Der Unterschied gehört in die Anzeige —
+    /// eine geratene Zahl darf nicht so dastehen wie eine gewusste.
+    var isContextAssumed: Bool { contextTokens == nil }
+
+    /// Grenzen des Reglers in den Einstellungen.
+    ///
+    /// Oben sechs Millionen, weil ein Zug im Agent-Modus oder bei einem
+    /// gesprächigen Modell schneller groß wird, als eine Vorgabe je vorwegnimmt
+    /// — und weil eine Obergrenze, die man erreicht, keine ist. Unten acht
+    /// Tausend: darunter liegt kein Modell mehr, das man ernsthaft benutzt.
+    static let contextRange = 8_000...6_000_000
+
+    /// Wie groß das Kontextfenster dieses Modells vermutlich ist.
+    ///
+    /// Vermutlich, weil es niemand sagt: Weder Anthropic noch die
+    /// OpenAI-kompatiblen Modell-Listen melden die Fenstergröße mit, und eine
+    /// Tabelle je einzelnem Modell veraltet mit dem nächsten Namen. Deshalb
+    /// steht hier eine grobe Annahme je Familie — sie soll den Ring in der
+    /// Leiste in die richtige Größenordnung bringen, nicht eine Zahl auf das
+    /// Token genau treffen. Wer es genauer will, sieht am Verbrauch selbst,
+    /// wo sein Modell wirklich anschlägt.
+    var assumedContextTokens: Int { Self.assumedContextTokens(for: name) }
+
+    static func assumedContextTokens(for modelID: String) -> Int {
+        let id = modelID.lowercased()
+        if id.contains("gemini") { return 1_000_000 }
+        if id.contains("gpt-5") { return 400_000 }
+        if id.contains("claude") || id.contains("opus")
+            || id.contains("sonnet") || id.contains("haiku") { return 200_000 }
+        // Der Rest — GPT-4-Familie, offene Modelle, lokale Endpunkte — liegt
+        // ganz überwiegend hier. Zu klein geschätzt ist dabei das kleinere
+        // Übel: Der Ring warnt dann zu früh statt zu spät.
+        return 128_000
     }
 
     /// Kürzt eine Modell-ID zu etwas Lesbarem:
@@ -311,6 +355,16 @@ struct Conversation: Identifiable, Codable, Hashable {
     var permissionLevel: PermissionLevel?
     /// Agent-Modus gilt je Chat. Optional aus demselben Grund wie oben.
     var agentModeEnabled: Bool?
+    /// Wie groß der Prompt der letzten Anfrage war — also das, was in diesem
+    /// Chat gerade im Kontextfenster liegt.
+    ///
+    /// Niemand meldet diese Zahl von außen: Beim lokalen Agenten ist Quarry
+    /// selbst der Absender, und nur wer verschickt hat, weiß, wie viel es war.
+    /// `AgentLoop` schreibt sie nach jeder Runde her, damit der Ring in der
+    /// Leiste sie auch nach einem Neustart noch kennt. Optional, weil ältere
+    /// Verläufe sie nicht haben — dort steht der Ring auf leer, bis die
+    /// nächste Antwort kommt.
+    var promptTokens: Int?
 
     var previewText: String {
         messages.last(where: { !$0.plainText.isEmpty })?.plainText

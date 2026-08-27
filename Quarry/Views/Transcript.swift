@@ -7,7 +7,7 @@ struct ToolCall: Identifiable, Hashable {
     var input: JSONValue
     var outcome: ToolOutcome?
 
-    var isCommand: Bool { name == "bash" }
+    var isCommand: Bool { ["bash", "exec", "exec_command", "shell", "shell_command", "run_command"].contains(name) }
     var isDelegation: Bool { name == ToolRunner.delegateToolName }
     var isPlugin: Bool { name.hasPrefix(MCPTool.prefix) }
 
@@ -18,8 +18,10 @@ struct ToolCall: Identifiable, Hashable {
         return (String(rest[..<separator.lowerBound]), String(rest[separator.upperBound...]))
     }
 
-    var command: String { input["command"]?.stringValue ?? "" }
-    var path: String { input["path"]?.stringValue ?? "" }
+    var command: String { input["command"]?.stringValue ?? input["cmd"]?.stringValue ?? "" }
+    var path: String {
+        ["path", "file_path", "filePath"].compactMap { input[$0]?.stringValue }.first ?? ""
+    }
     var editorCommand: String { input["command"]?.stringValue ?? "" }
     var agent: String { input["agent"]?.stringValue ?? "" }
     var task: String { input["task"]?.stringValue ?? "" }
@@ -34,7 +36,7 @@ struct ToolCall: Identifiable, Hashable {
         guard let outcome, !outcome.isError else { return CodeDiff() }
 
         switch name {
-        case "str_replace_based_edit_tool":
+        case "str_replace_based_edit_tool", "str_replace_editor":
             switch editorCommand {
             case "create":
                 return CodeDiff(added: CodeDiff.lines(input["file_text"]?.stringValue ?? ""))
@@ -52,11 +54,9 @@ struct ToolCall: Identifiable, Hashable {
             }
 
         case "apply_patch", "patch":
-            let patch = ["patch", "diff", "input", "content"]
-                .compactMap { input[$0]?.stringValue }.first ?? ""
-            return CodeDiff.fromPatch(patch)
+            return CodeDiff.fromPatch(patchText)
 
-        case "write", "edit", "create_file", "str_replace_editor":
+        case "write", "edit", "create_file":
             let added = ["content", "newText", "new_string", "new_str", "file_text"]
                 .compactMap { input[$0]?.stringValue }.first
             let removed = ["oldText", "old_string", "old_str"]
@@ -104,16 +104,147 @@ struct ToolCall: Identifiable, Hashable {
         }
     }
 
+    /// Was rechts neben der Überschrift steht.
+    ///
+    /// Ein Befehl kommt gekürzt: roh ist er meist länger als die Zeile, und
+    /// was davon übrig bleibt, sagt nichts mehr. Der ganze Befehl steht im
+    /// aufgeklappten Aufruf.
     var detail: String {
         if isDelegation { return task }
         if isPlugin { return pluginParts.server }
-        return isCommand ? command : path
+        return isCommand ? CommandSummary.short(command) : path
     }
 }
 
 struct ToolOutcome: Hashable {
     var text: String
     var isError: Bool
+}
+
+// MARK: - Befehle
+
+/// Ein Shell-Befehl, so weit eingedampft, dass die Zeile ihn noch trägt.
+///
+/// Roh besteht ein Befehl zur Hälfte aus Beiwerk: das `cd` ins
+/// Arbeitsverzeichnis, das ohnehin als Chip über dem Verlauf steht; ein
+/// Here-Dokument, das ein halbes Skript anhängt; eine Kette aus `&&` und `|`,
+/// die zur Ausführung gehört und nicht zur Auskunft. Mittig beschnitten
+/// bleiben davon ein Anfang und ein Ende übrig, die nichts miteinander zu tun
+/// haben — man sieht, dass etwas lief, aber nicht mehr was.
+///
+/// Übrig bleibt der erste eigentliche Befehl mit gekürzten Pfaden. Ein
+/// angehängtes `…` sagt, dass noch etwas dahinter stand.
+enum CommandSummary {
+    static func short(_ raw: String) -> String {
+        let command = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return "" }
+
+        // Ein Here-Dokument und ein mehrzeiliges Skript hängen unter dem
+        // Befehl, nicht in ihm.
+        let line = String(command.prefix { $0 != "\n" })
+        var parts = segments(of: line)
+        while parts.count > 1, isDirectoryChange(parts[0]) { parts.removeFirst() }
+
+        guard let first = parts.first else { return command }
+        let head = withoutHeredoc(first)
+        guard !head.isEmpty else { return command }
+
+        let dropped = parts.count > 1 || head != first || line != command
+        return shortenPaths(in: head) + (dropped ? " …" : "")
+    }
+
+    /// `python3 - <<'EOF'` → `python3 -`. Der Operator kündigt nur an, was
+    /// gleich folgt — und das folgt hier nicht mehr.
+    private static func withoutHeredoc(_ segment: String) -> String {
+        guard let marker = segment.range(of: "<<") else { return segment }
+        return String(segment[..<marker.lowerBound]).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Der Wechsel ins Arbeitsverzeichnis ist keine Handlung, über die jemand
+    /// etwas erfahren will — er steht schon über dem Verlauf.
+    private static func isDirectoryChange(_ segment: String) -> Bool {
+        let verb = segment.prefix { $0 != " " }
+        return verb == "cd" || verb == "pushd"
+    }
+
+    /// Zerlegt an `&&`, `||`, `;`, `|` und `&` — aber nur ausserhalb von
+    /// Anführungszeichen, sonst zerfällt ein `grep "a|b"` in zwei Befehle.
+    private static func segments(of command: String) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+
+        for char in command {
+            if escaped {
+                current.append(char)
+                escaped = false
+            } else if let open = quote {
+                current.append(char)
+                if char == "\\", open == "\"" {
+                    escaped = true
+                } else if char == open {
+                    quote = nil
+                }
+            } else if char == "\\" {
+                current.append(char)
+                escaped = true
+            } else if char == "\"" || char == "'" {
+                quote = char
+                current.append(char)
+            } else if char == ";" || char == "|" || char == "&" {
+                // `&&` und `||` lassen dabei ein leeres Stück zurück; das
+                // fällt unten mit den Leerzeichen weg.
+                parts.append(current)
+                current = ""
+            } else {
+                current.append(char)
+            }
+        }
+        parts.append(current)
+        return parts
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func shortenPaths(in segment: String) -> String {
+        words(of: segment).map(shortened).joined(separator: " ")
+    }
+
+    /// Ein langer Pfad schrumpft auf seine letzten beiden Bestandteile. Sein
+    /// Anfang ist bei jedem Befehl derselbe und steht ohnehin über dem
+    /// Verlauf; die Auskunft steckt am Ende.
+    private static func shortened(_ word: String) -> String {
+        let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard bare.count > 40, bare.contains("/") else { return word }
+        let components = bare.split(separator: "/")
+        guard components.count > 2 else { return word }
+        return "…/" + components.suffix(2).joined(separator: "/")
+    }
+
+    /// Zerlegt in Wörter, ohne Anführungszeichen zu zerreissen.
+    private static func words(of segment: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        var quote: Character?
+
+        for char in segment {
+            if let open = quote {
+                current.append(char)
+                if char == open { quote = nil }
+            } else if char == "\"" || char == "'" {
+                quote = char
+                current.append(char)
+            } else if char == " " || char == "\t" {
+                if !current.isEmpty { words.append(current) }
+                current = ""
+            } else {
+                current.append(char)
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        return words
+    }
 }
 
 // MARK: - Geschriebener Code
@@ -139,11 +270,14 @@ struct CodeDiff: Hashable {
     /// Zeilen eines Textblocks. Ein leerer Text hat keine.
     static func lines(_ text: String) -> Int {
         guard !text.isEmpty else { return 0 }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).count
+        let count = text.split(separator: "\n", omittingEmptySubsequences: false).count
+        return text.hasSuffix("\n") ? count - 1 : count
     }
 
     /// Zählt die Plus- und Minuszeilen eines Patches im üblichen Diff-Format.
     static func fromPatch(_ text: String) -> CodeDiff {
+        let files = FilePatch.parse(text)
+        if !files.isEmpty { return files.reduce(CodeDiff()) { $0 + $1.diff } }
         var diff = CodeDiff()
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             // „+++“ und „---“ sind Dateiköpfe, keine Änderungen.
@@ -243,6 +377,7 @@ enum Transcript {
         /// ausgegeben, nicht dahinter.
         var answers: [TranscriptItem] = []
         var runDiff = CodeDiff()
+        var runID: String?
 
         func closeGroup() {
             guard !pending.isEmpty else { return }
@@ -263,9 +398,10 @@ enum Transcript {
                 items.append(.activity(id: strand[0].id, steps: strand, summary: summary))
                 strand = []
             } else if let summary {
-                items.append(.runFooter(id: UUID().uuidString, summary: summary))
+                items.append(.runFooter(id: runID ?? "empty", summary: summary))
             }
             runDiff = CodeDiff()
+            runID = nil
         }
 
         for message in messages {
@@ -281,6 +417,7 @@ enum Transcript {
                 continue
             }
 
+            if runID == nil { runID = message.id.uuidString }
             for block in message.displayBlocks {
                 switch block.kind {
                 case .text(let raw):

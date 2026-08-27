@@ -103,6 +103,16 @@ enum Theme {
     /// Platz für die Ampelknöpfe, links in der Titelzeile.
     static let trafficLightInset: CGFloat = 78
 
+    /// Was links in der Titelzeile freibleibt.
+    ///
+    /// Im Vollbild gibt es keine Ampelknöpfe, für die Platz zu lassen wäre —
+    /// dort standen die drei Zeichen bisher trotzdem eingerückt, mit einem
+    /// handbreiten Loch davor. Dann gilt dasselbe Polster wie in den Zeilen
+    /// darunter, und die Leiste fluchtet von oben bis unten.
+    static func titleBarLeadingInset(isFullScreen: Bool) -> CGFloat {
+        isFullScreen ? 8 : trafficLightInset
+    }
+
     /// Gibt dem Chat im Vollbild und in sehr breiten Fenstern eine größere
     /// Arbeitsbreite. Die Obergrenze hält Fließtext weiterhin angenehm lesbar.
     static func readingWidth(

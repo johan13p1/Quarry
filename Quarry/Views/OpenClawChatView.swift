@@ -10,10 +10,13 @@ import UniformTypeIdentifiers
 struct OpenClawChatView: View {
     @Environment(AppState.self) private var state
     var readingWidth: CGFloat = Theme.readingWidth
-    @State private var attachments: [OpenClawAttachment] = []
+    private var attachments: [OpenClawAttachment] {
+        get { hub.attachments }
+        nonmutating set { hub.attachments = newValue }
+    }
     @State private var fileDropTargeted = false
 
-    private var hub: OpenClawHub { state.openClaw }
+    @Environment(OpenClawChatSession.self) private var hub
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,7 +41,7 @@ struct OpenClawChatView: View {
             }
 
             if keepsChatVisible {
-                OpenClawComposer(attachments: $attachments, readingWidth: readingWidth)
+                OpenClawComposer(attachments: Binding(get: { attachments }, set: { attachments = $0 }), readingWidth: readingWidth)
             }
         }
         .animation(Theme.fade, value: hub.isRecovering)
@@ -50,15 +53,11 @@ struct OpenClawChatView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            acceptDroppedFiles(urls)
-        } isTargeted: { targeted in
-            let shouldShow = targeted && canAcceptFileDrop
-            guard shouldShow != fileDropTargeted else { return }
-            withAnimation(Theme.snap) {
-                fileDropTargeted = shouldShow
-            }
-        }
+        .chatDropTarget(
+            canAcceptFiles: canAcceptFileDrop,
+            fileTargeted: $fileDropTargeted,
+            onFiles: acceptDroppedFiles,
+            onError: { hub.lastError = $0 })
     }
 
     /// Bleibt der Chat stehen, obwohl gerade keine Leitung steht?
@@ -165,7 +164,7 @@ struct OpenClawChatView: View {
                         // wenn nach dem Lauf der Verlauf nachgeladen wurde —
                         // daher der Eindruck, es sei einmal mehr gewesen.
                         if !hub.runCalls.isEmpty {
-                            ActivityStrand(steps: [.tools(id: "live", calls: hub.runCalls)])
+                            ActivityStrand(steps: [.tools(id: "live", calls: hub.runCalls)], isRunning: true)
                                 .riseIn()
                         }
                         ThinkingRow(
@@ -355,7 +354,12 @@ struct OpenClawComposer: View {
     @Environment(AppState.self) private var state
     @Binding var attachments: [OpenClawAttachment]
     var readingWidth: CGFloat = Theme.readingWidth
-    @State private var input = ""
+    @Environment(\.isChatPaneActive) private var isPaneActive
+    @Environment(\.chatPaneID) private var paneID
+    private var input: String {
+        get { hub.draft }
+        nonmutating set { hub.draft = newValue }
+    }
     @State private var speech = SpeechService()
     @State private var dictationBase = ""
     /// Die Stufe unter dem Finger, solange am Regler gezogen wird. Sie steht
@@ -364,7 +368,7 @@ struct OpenClawComposer: View {
     @State private var thinkingPreview: OpenClawHub.ThinkingStrength?
     @FocusState private var focused: Bool
 
-    private var hub: OpenClawHub { state.openClaw }
+    @Environment(OpenClawChatSession.self) private var hub
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -402,7 +406,11 @@ struct OpenClawComposer: View {
             if let message { hub.lastError = message }
         }
         .onDisappear { speech.stop() }
-        .onAppear { focused = true }
+        .onAppear { focused = isPaneActive }
+        .onChange(of: isPaneActive) { _, active in focused = active }
+        .onChange(of: focused) { _, focused in
+            if focused, let paneID { state.focusPane(paneID) }
+        }
     }
 
     private var inputCapsule: some View {
@@ -413,7 +421,7 @@ struct OpenClawComposer: View {
             }
 
             HStack(alignment: .bottom, spacing: 4) {
-                TextField("Ask your OpenClaw", text: $input, axis: .vertical)
+                TextField("Ask your OpenClaw", text: Binding(get: { input }, set: { input = $0 }), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .lineLimit(1...12)
@@ -517,13 +525,24 @@ struct OpenClawComposer: View {
     }
 
     private var controlRow: some View {
-        HStack(spacing: 6) {
-            modelMenu
-
-            thinkingMenu
-            contextMenu
-
-            Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                modelMenu
+                thinkingMenu
+                contextMenu
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    modelMenu
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    thinkingMenu
+                    contextMenu
+                    Spacer(minLength: 0)
+                }
+            }
         }
     }
 
@@ -540,6 +559,8 @@ struct OpenClawComposer: View {
                 QuarryIcon(glyph: .model, size: 11)
                 Text(hub.activeModelLabel)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 220)
                 if hub.isModelSwitching {
                     ThinkingGlyph(size: 10)
                         .frame(width: 10, height: 10)
@@ -717,20 +738,11 @@ struct OpenClawComposer: View {
     /// Gateway den Kontextstand ausgerechnet unter `totalTokens` führt.
     private var contextMenu: some View {
         QuarryMenu(width: 300) {
-            ZStack {
-                Circle()
-                    .stroke(Theme.sunken, lineWidth: 2.5)
-                Circle()
-                    .trim(from: 0, to: contextUsedFraction)
-                    .stroke(contextUsageColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .frame(width: 13, height: 13)
-            .frame(width: 24, height: 24)
-            .background(Theme.raised, in: Circle())
-            .contentShape(Circle())
-            .animation(Theme.glide, value: contextUsedFraction)
-            .help("Context window: \(contextUsedPercentLabel) full")
+            ContextRing(fraction: contextUsedFraction, tint: contextUsageColor)
+                .frame(width: 24, height: 24)
+                .background(Theme.raised, in: Circle())
+                .contentShape(Circle())
+                .help("Context window: \(contextUsedPercentLabel) full")
         } content: {
             ContextPopover()
         }
@@ -821,7 +833,7 @@ struct OpenClawComposer: View {
         .disabled(!enabled)
         .animation(Theme.snap, value: running)
         .animation(Theme.fade, value: enabled)
-        .keyboardShortcut(.return, modifiers: .command)
+        .keyboardShortcut(isPaneActive ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .help(running ? "Cancel" : (hub.isModelSwitching
             ? "Waiting for the model switch"
             : "Send (⌘⏎)"))

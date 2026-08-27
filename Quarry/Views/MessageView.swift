@@ -4,6 +4,8 @@ import SwiftUI
 /// Zeichnet einen Eintrag des aufbereiteten Verlaufs.
 struct TranscriptItemView: View {
     let item: TranscriptItem
+    var isRunning = false
+    var workingDirectory: URL? = nil
 
     var body: some View {
         switch item {
@@ -17,7 +19,8 @@ struct TranscriptItemView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .hoverActions(text: text, id: "t-\(id)")
         case .activity(_, let steps, let summary):
-            ActivityStrand(steps: steps, summary: summary)
+            ActivityStrand(steps: steps, summary: summary, isRunning: isRunning,
+                           workingDirectory: workingDirectory)
         case .runFooter(_, let summary):
             RunFooterRow(summary: summary)
         }
@@ -113,29 +116,117 @@ private struct SentAttachmentCard: View {
 
 // MARK: - Arbeitsstrang
 
-/// Alles, was das Modell zwischen zwei Sätzen getan hat, als ein Block.
-///
-/// Innen steht es dicht: die Schritte eines Zuges gehören zusammen, und
-/// zusammen gehörende Zeilen brauchen keinen Abstand, der sie trennt. Was
-/// sie unterscheidet, tragen die Zeichen und ihre Farben.
+/// One compact summary per task. The full log is opt-in, even for long runs;
+/// completed file changes stay visible without exposing every tool round trip.
 struct ActivityStrand: View {
     let steps: [ActivityStep]
-    /// Bilanz des Zuges. Sie hängt rechts an der letzten Zeile, statt darunter
-    /// eine eigene aufzumachen.
     var summary: RunSummary? = nil
+    var isRunning = false
+    var workingDirectory: URL? = nil
+    @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                let trailing = index == steps.count - 1 ? summary : nil
+        let activity = ActivitySummary(steps: steps, workingDirectory: workingDirectory)
+        VStack(alignment: .leading, spacing: 8) {
+            if !activity.files.isEmpty {
+                ChangedFilesCard(files: activity.files, workingDirectory: workingDirectory)
+            }
+
+            Button {
+                withAnimation(Theme.unfold) { expanded.toggle() }
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        activityHeading(activity)
+                        Spacer(minLength: 0)
+                        cost(activity)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        activityHeading(activity)
+                        cost(activity).padding(.leading, 21)
+                    }
+                }
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Hide the full activity log" : "Show all thoughts and tool calls")
+            .accessibilityLabel(expanded ? "Hide activity details" : "Show activity details")
+            .accessibilityValue("\(activity.stepCount) steps, \(activity.errorCount) failed tool calls")
+
+            if expanded {
+                if steps.count > 8 {
+                    ScrollView {
+                        activityLog
+                    }
+                    .frame(height: 300)
+                } else {
+                    activityLog
+                }
+            } else if isRunning, let call = activity.calls.last {
+                Text([call.headline, call.detail].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, 21)
+            }
+        }
+        .onChange(of: isRunning) { _, running in
+            if !running { expanded = false }
+        }
+        .onChange(of: summary != nil) { _, finished in
+            if finished { expanded = false }
+        }
+    }
+
+    private func activityHeading(_ activity: ActivitySummary) -> some View {
+        HStack(spacing: 8) {
+            Group {
+                if isRunning {
+                    ThinkingGlyph(size: 12)
+                } else {
+                    QuarryIcon(glyph: activity.errorCount > 0 ? .warning : .spark, size: 12)
+                        .foregroundStyle(activity.errorCount > 0 ? Theme.warning : Theme.textTertiary)
+                }
+            }
+            .frame(width: 13, height: 13)
+            Text("\(isRunning ? "Working" : "Activity") · \(activity.stepCount) \(activity.stepCount == 1 ? "step" : "steps")")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textSecondary)
+            if activity.errorCount > 0 {
+                Text("\(activity.errorCount) failed")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.warning)
+            }
+            QuarryIcon(glyph: .chevron, size: 8, weight: 1.8)
+                .foregroundStyle(Theme.textTertiary)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private func cost(_ activity: ActivitySummary) -> some View {
+        if let summary {
+            HStack(spacing: 7) {
+                if activity.files.isEmpty { CodeDiffLabel(diff: summary.diff) }
+                RunCostLabel(seconds: summary.seconds, tokens: summary.tokens)
+            }
+            .fixedSize()
+        }
+    }
+
+    private var activityLog: some View {
+        LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(steps) { step in
                 switch step {
-                case .thought(_, let text):
-                    ThoughtStep(text: text, summary: trailing)
-                case .tools(_, let calls):
-                    ToolStep(calls: calls, summary: trailing)
+                case .thought(_, let text): ThoughtStep(text: text)
+                case .tools(_, let calls): ToolStep(calls: calls)
                 }
             }
         }
+        .padding(.leading, 8)
     }
 }
 

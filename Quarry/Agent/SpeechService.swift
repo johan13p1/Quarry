@@ -82,9 +82,10 @@ final class SpeechService {
     /// Reicht die Tonpuffer an die gerade laufende Erkennung weiter.
     private let pipe = AudioPipe()
 
-    /// Was in dieser Aufnahme schon abgeschlossen ist.
-    private var committed = ""
-    /// Zählt die Aufnahmen. Ein Rückruf einer älteren schreibt nichts mehr:
+    /// Festgehaltene Äußerungen und der noch korrigierbare Teil dieser Aufnahme.
+    private var dictation = DictationTranscript()
+    /// Zählt die Erkennungen, auch innerhalb derselben Aufnahme.
+    /// Ein Rückruf einer älteren schreibt nichts mehr:
     /// Jeder Rückruf öffnet seinen eigenen Sprung auf den MainActor, und die
     /// kommen nicht zwingend in der Reihenfolge an, in der sie ausgelöst
     /// wurden.
@@ -130,6 +131,7 @@ final class SpeechService {
         self.recognizer = recognizer
 
         // Was von einer vorigen Aufnahme noch läuft, gehört jetzt niemandem mehr.
+        generation &+= 1
         task?.cancel()
         task = nil
         request = nil
@@ -167,8 +169,7 @@ final class SpeechService {
             return
         }
 
-        generation &+= 1
-        committed = ""
+        dictation = DictationTranscript()
         transcript = ""
         failures = 0
         isRecording = true
@@ -195,7 +196,11 @@ final class SpeechService {
 
     /// Hängt die nächste Erkennung an die laufende Aufnahme.
     private func listen() {
-        guard let recognizer else { return }
+        guard isRecording, let recognizer else { return }
+
+        // Auch ein später Fehler oder ein zweites finales Ergebnis der
+        // vorherigen Anfrage darf die neue nicht ersetzen oder neu starten.
+        generation &+= 1
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -207,6 +212,7 @@ final class SpeechService {
         pipe.use(request)
 
         let generation = self.generation
+        task?.cancel()
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in
                 guard let self, generation == self.generation else { return }
@@ -217,12 +223,22 @@ final class SpeechService {
 
     private func receive(result: SFSpeechRecognitionResult?, error: Error?) {
         if let result {
-            failures = 0
-            let text = result.bestTranscription.formattedString
-            transcript = joined(text)
+            let best = result.bestTranscription
+            if !best.formattedString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                failures = 0
+            }
+            let start = best.segments.first?.timestamp ?? 0
+            let end = best.segments.last.map { $0.timestamp + $0.duration } ?? start
+            dictation.update(
+                best.formattedString,
+                audioRange: end > start ? start..<end : nil,
+                isUtteranceComplete: result.isFinal
+                    || (result.speechRecognitionMetadata?.speechDuration ?? 0) > 0)
+            transcript = dictation.text
+        }
 
-            guard result.isFinal else { return }
-            commit(text)
+        if result?.isFinal == true {
+            finishRecognition()
             // Nach dem eigenen Stoppen ist das hier das Schlusswort.
             if isRecording {
                 listen()
@@ -233,6 +249,9 @@ final class SpeechService {
         }
 
         guard let error else { return }
+        // Vor dem erneuten Zuhören den letzten Teiltext retten. Auf ein
+        // `isFinal` zu warten verliert ihn gerade bei pausenbedingten Abbrüchen.
+        finishRecognition()
         guard isRecording else {
             // Nach `stop()` meldet die Erkennung ihren Abbruch. Der ist keiner.
             settle()
@@ -251,18 +270,9 @@ final class SpeechService {
         settle()
     }
 
-    /// Festgeschriebenes und laufendes Stück als ein Text.
-    private func joined(_ partial: String) -> String {
-        guard !committed.isEmpty else { return partial }
-        guard !partial.isEmpty else { return committed }
-        return committed + " " + partial
-    }
-
-    private func commit(_ segment: String) {
-        let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        committed = committed.isEmpty ? trimmed : committed + " " + trimmed
-        transcript = committed
+    private func finishRecognition() {
+        dictation.finishRecognition()
+        transcript = dictation.text
     }
 
     // MARK: - Abbauen
@@ -280,6 +290,7 @@ final class SpeechService {
 
     /// Räumt weg, was nach dem letzten Ergebnis übrig ist.
     private func settle() {
+        generation &+= 1
         task = nil
         request = nil
     }

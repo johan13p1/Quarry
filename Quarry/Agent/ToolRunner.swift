@@ -86,12 +86,19 @@ struct ToolRunner {
 
     /// Werkzeuge für einen Zug. `agents` ist die Mannschaft, an die delegiert
     /// werden darf — ist sie leer, kennt das Modell `delegate` gar nicht erst.
+    /// `graph` ebenso: Ohne Graphen im Arbeitsverzeichnis wäre seine
+    /// Beschreibung nur ein Hinweis auf etwas, das es nicht gibt — und die
+    /// zahlt man in jeder Runde mit.
     static func definitions(
         for flavor: APIFlavor,
         agents: [String] = [],
-        mcp: MCPHub? = nil
+        mcp: MCPHub? = nil,
+        graph: Bool = false
     ) -> [JSONValue] {
         var tools = flavor == .anthropic ? anthropicBase : openAIBase
+        if graph {
+            tools.append(graphDefinition(for: flavor))
+        }
         if !agents.isEmpty {
             tools.append(delegateDefinition(for: flavor, agents: agents))
         }
@@ -101,7 +108,60 @@ struct ToolRunner {
         return tools
     }
 
+    static let graphToolName = "graph"
     static let delegateToolName = "delegate"
+
+    /// Der Codegraph des Arbeitsverzeichnisses als Werkzeug.
+    ///
+    /// Die Beschreibung sagt bewusst, *wann* es zu benutzen ist und nicht nur,
+    /// was es tut: Ein Modell, das die Wahl zwischen `grep` und einer Frage an
+    /// den Graphen hat, greift sonst zu dem, was es aus tausend Verläufen
+    /// kennt. Der Unterschied sind zwei Größenordnungen im Verbrauch.
+    private static func graphDefinition(for flavor: APIFlavor) -> JSONValue {
+        let description = """
+        Answers questions about this codebase from a prebuilt graph of its         symbols and their relationships. Prefer it over grepping or reading         whole files when you need to find where something lives, what uses it,         or how two things connect — it is local, costs no tokens to run and         returns a short answer instead of file dumps. Read the actual files         once the graph has told you which ones matter.
+        """
+        let properties: [String: JSONValue] = [
+            "action": .object([
+                "type": .string("string"),
+                "enum": .array([
+                    .string("query"), .string("affected"),
+                    .string("path"), .string("explain"), .string("hubs"),
+                ]),
+                "description": .string(
+                    "`query` answers a question in plain words. `affected` lists what breaks "
+                    + "if `subject` changes. `path` shows how `subject` and `other` connect. "
+                    + "`explain` describes one symbol and its neighbours. `hubs` lists the "
+                    + "most connected symbols — the core abstractions."),
+            ]),
+            "subject": .object([
+                "type": .string("string"),
+                "description": .string(
+                    "The question for `query`, otherwise the exact symbol name."),
+            ]),
+            "other": .object([
+                "type": .string("string"),
+                "description": .string("The second symbol, only for `path`."),
+            ]),
+        ]
+
+        switch flavor {
+        case .anthropic:
+            return .object([
+                "name": .string(graphToolName),
+                "description": .string(description),
+                "input_schema": .object([
+                    "type": .string("object"),
+                    "properties": .object(properties),
+                    "required": .array([.string("action")]),
+                ]),
+            ])
+        case .openAI:
+            return function(
+                name: graphToolName, description: description,
+                properties: properties, required: ["action"])
+        }
+    }
 
     private static func delegateDefinition(
         for flavor: APIFlavor, agents: [String]
@@ -172,6 +232,8 @@ struct ToolRunner {
                 output = try await runBash(input)
             case "str_replace_based_edit_tool":
                 output = try await runTextEditor(input)
+            case Self.graphToolName:
+                output = try await runGraph(input)
             case let plugin where plugin.hasPrefix(MCPTool.prefix):
                 return try await runPlugin(id: id, name: plugin, input: input)
             default:
@@ -218,6 +280,51 @@ struct ToolRunner {
 
         let outcome = try await mcp.call(qualifiedName: name, arguments: input)
         return Self.result(id: id, text: Self.cap(outcome.text), isError: outcome.isError)
+    }
+
+    // MARK: - Graph
+
+    /// Eine Frage an den Codegraphen.
+    ///
+    /// Gilt als `read`: Der Graph liegt fertig auf der Platte, gelesen wird
+    /// eine JSON-Datei, geschrieben wird nichts. Deshalb läuft das Werkzeug
+    /// auch auf der Stufe „Read only“ ohne Nachfrage — dort, wo es am meisten
+    /// nützt, weil dem Modell sonst nur Lesen und Suchen bleibt.
+    private func runGraph(_ input: JSONValue) async throws -> String {
+        let action = input["action"]?.stringValue ?? "query"
+        let subject = (input["subject"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let other = (input["other"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let arguments: [String]
+        switch action {
+        case "query":
+            guard !subject.isEmpty else { throw QuarryError.decoding("graph query without a question") }
+            arguments = ["query", subject, "--budget", "\(Graphify.queryBudget)"]
+        case "affected":
+            guard !subject.isEmpty else { throw QuarryError.decoding("graph affected without a symbol") }
+            arguments = ["affected", subject]
+        case "path":
+            guard !subject.isEmpty, !other.isEmpty else {
+                throw QuarryError.decoding("graph path needs both `subject` and `other`")
+            }
+            arguments = ["path", subject, other]
+        case "explain":
+            guard !subject.isEmpty else { throw QuarryError.decoding("graph explain without a symbol") }
+            arguments = ["explain", subject]
+        case "hubs":
+            arguments = ["god-nodes"]
+        default:
+            throw QuarryError.decoding("Unknown graph action “\(action)”")
+        }
+
+        try await gate.authorize(
+            action: .read,
+            title: "Ask the graph",
+            detail: arguments.joined(separator: " "))
+
+        return try await Graphify.ask(arguments, in: gate.workingDirectory)
     }
 
     // MARK: - bash

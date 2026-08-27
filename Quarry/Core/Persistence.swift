@@ -13,6 +13,13 @@ enum Persistence {
         /// Schlüssel nicht mit dem Standardwert, sondern wirft.
         var agentMode: Bool?
         var agentTeam: [UUID]?
+        /// Ob der OpenClaw-Bereich eingeschaltet ist. Fehlt der Schlüssel —
+        /// alte Bestände, frische Installation —, gilt „aus“.
+        var openClaw: Bool?
+        /// Ob der Hinweis auf Graphify schon einmal dastand. Er kommt genau
+        /// einmal; wer ihn wegklickt, soll ihn nicht beim nächsten Start
+        /// wiedersehen.
+        var sawGraphifyHint: Bool?
     }
 
     static var directory: URL = {

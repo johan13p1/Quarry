@@ -3,8 +3,14 @@ import SwiftUI
 
 struct ComposerView: View {
     @Environment(AppState.self) private var state
+    @Environment(LocalChatSession.self) private var chat
+    @Environment(\.isChatPaneActive) private var isPaneActive
+    @Environment(\.chatPaneID) private var paneID
     var readingWidth: CGFloat = Theme.readingWidth
-    @State private var input = ""
+    private var input: String {
+        get { chat.draft }
+        nonmutating set { chat.draft = newValue }
+    }
     /// Anhänge des nächsten Zugs. Das Halten im Chat statt im Composer
     /// bedeutet: ein Seitenwechsel wirft sie nicht weg — und der Drop-Ziel-
     /// Rahmen kann sie befüllen, ohne die Eingabezeile zu kennen.
@@ -15,6 +21,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            GraphifySuggestion()
             inputCapsule
             controlRow
         }
@@ -51,10 +58,14 @@ struct ComposerView: View {
             input = dictationBase + separator + newValue
         }
         .onChange(of: speech.errorMessage) { _, newValue in
-            if let newValue { state.lastError = newValue }
+            if let newValue { chat.lastError = newValue }
         }
         .onDisappear { speech.stop() }
-        .onAppear { focused = true }
+        .onAppear { focused = isPaneActive }
+        .onChange(of: isPaneActive) { _, active in focused = active }
+        .onChange(of: focused) { _, focused in
+            if focused, let paneID { state.focusPane(paneID) }
+        }
     }
 
     // MARK: - Eingabefeld
@@ -67,7 +78,7 @@ struct ComposerView: View {
             }
 
             HStack(alignment: .bottom, spacing: 4) {
-                TextField(placeholder, text: $input, axis: .vertical)
+                TextField(placeholder, text: Binding(get: { input }, set: { input = $0 }), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .lineLimit(1...12)
@@ -90,29 +101,46 @@ struct ComposerView: View {
     }
 
     private var placeholder: String {
-        if state.models.isEmpty { return "Add a model below first …" }
+        if state.models.isEmpty { return "Add a model in Settings first …" }
         return "Ask something or hand over a task"
     }
 
     // MARK: - Zeile darunter
 
-    /// Zwei Kapseln gleicher Höhe, links angeschlagen. Das Mikrofon ist
-    /// hoch ins Eingabefeld gewandert, wo es neben dem Senden-Knopf steht.
+    /// Kapseln gleicher Höhe, links angeschlagen. Das Mikrofon ist hoch ins
+    /// Eingabefeld gewandert, wo es neben dem Senden-Knopf steht.
+    ///
+    /// Der Kontextring steht am Ende der Reihe: Er ist das einzige Element
+    /// hier, das nichts einstellt, sondern nur meldet — und das einzige, das
+    /// sich von allein ändert, während man arbeitet.
     private var controlRow: some View {
-        HStack(spacing: 6) {
-            modelMenu
-            if state.models.count > 1 {
-                AgentModeChip()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                modelMenu
+                permissionPill
+                if state.models.count > 1 { AgentModeChip() }
+                ChatContextButton()
+                Spacer(minLength: 0)
             }
-            permissionPill
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    modelMenu
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    permissionPill
+                    if state.models.count > 1 { AgentModeChip() }
+                    ChatContextButton()
+                    Spacer(minLength: 0)
+                }
+            }
         }
     }
 
     // MARK: - Berechtigungen
 
     private var permissionPill: some View {
-        let level = state.permissionLevel
+        let level = chat.permissionLevel
         let isRisky = level == .allowAll
 
         return QuarryMenu(width: 250) {
@@ -135,7 +163,7 @@ struct ComposerView: View {
                     selected: option == level
                 ) {
                     withAnimation(Theme.glide) {
-                        state.permissionLevel = option
+                        chat.permissionLevel = option
                         state.persistSettings()
                     }
                 }
@@ -157,7 +185,7 @@ struct ComposerView: View {
         QuarryMenu(width: 250) {
             HStack(spacing: 6) {
                 QuarryIcon(glyph: .model, size: 11)
-                Text(state.selectedModel?.label ?? "Choose model")
+                Text(chat.selectedModel?.label ?? "Choose model")
                     .lineLimit(1)
                 QuarryIcon(glyph: .chevron, size: 8, weight: 2)
                     .rotationEffect(.degrees(90))
@@ -166,28 +194,24 @@ struct ComposerView: View {
             .quarryChip()
             .contentShape(Capsule())
         } content: {
+            // Hier wird gewählt, nicht eingerichtet. Ein „Add Model …“ stand
+            // hier einmal darunter und führte in denselben Dialog wie die
+            // Einstellungen — nur ohne Schlüsselfeld daneben, ohne Modellliste
+            // des Anbieters und ohne den Rest, der zu einem Modell gehört.
+            // Wer eines anlegt, ist dort ohnehin besser aufgehoben.
             if state.models.isEmpty {
-                Text("No model stored yet")
-                    .font(.system(size: 12))
+                Text("No model yet — add one in Settings › Models.")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 7)
             } else {
                 QuarryMenuSection(title: "Models")
-                ForEach(state.models) { model in
-                    QuarryMenuRow(
-                        title: model.label,
-                        glyph: .model,
-                        selected: model.id == state.selectedModelID
-                    ) {
-                        state.selectedModelID = model.id
-                        state.persistSettings()
-                    }
+                ModelPickerList(selectedID: chat.selectedModelID) { id in
+                    chat.selectedModelID = id
+                    state.persistSettings()
                 }
-            }
-            QuarryMenuDivider()
-            QuarryMenuRow(title: "Add Model …", glyph: .plus) {
-                state.showAddModel = true
             }
         }
     }
@@ -219,12 +243,12 @@ struct ComposerView: View {
     }
 
     private var sendButton: some View {
-        let running = state.isRunning
+        let running = chat.isRunning
         let enabled = canSend || running
         let tint: Color = enabled ? Theme.accent : Color.secondary.opacity(0.35)
         return Button {
             if running {
-                state.cancelRun()
+                chat.cancelRun()
             } else {
                 send()
             }
@@ -241,7 +265,7 @@ struct ComposerView: View {
         .disabled(!enabled)
         .animation(Theme.snap, value: running)
         .animation(Theme.fade, value: enabled)
-        .keyboardShortcut(.return, modifiers: .command)
+        .keyboardShortcut(isPaneActive ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .help(running ? "Cancel" : "Send (⌘⏎)")
     }
 
@@ -251,13 +275,13 @@ struct ComposerView: View {
     }
 
     private func send() {
-        guard canSend, !state.isRunning else { return }
+        guard canSend, !chat.isRunning else { return }
         if speech.isRecording { speech.stop() }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = attachments
         input = ""
         attachments = []
-        AgentLoop(state: state).send(text, attachments: files)
+        AgentLoop(state: state, chat: chat.readyForSending()).send(text, attachments: files)
     }
 
     // MARK: - Anhänge
@@ -283,7 +307,7 @@ struct ComposerView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(attachments.count >= AttachmentImport.maximumCount || state.isRunning)
+        .disabled(attachments.count >= AttachmentImport.maximumCount || chat.isRunning)
         .animation(Theme.snap, value: attachments.count)
         .help("Add images or files")
     }
@@ -380,7 +404,7 @@ struct ComposerView: View {
             }
             notices.append(contentsOf: result.errors)
             if !notices.isEmpty {
-                state.lastError = notices.joined(separator: "\n")
+                chat.lastError = notices.joined(separator: "\n")
             }
             focused = true
         }

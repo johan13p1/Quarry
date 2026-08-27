@@ -48,7 +48,6 @@ struct UsageSummary {
     var outputTokens = 0
     var activeDays = 0
     var longestStreak = 0
-    var peakHour: Int?
     var topModel: String?
     var firstDay: Date?
     /// Tagesbeginn → Token an diesem Tag.
@@ -96,7 +95,6 @@ final class UsageStore {
         var summary = UsageSummary()
         summary.requests = scope.count
 
-        var hours: [Int: Int] = [:]
         var models: [String: Int] = [:]
 
         for event in scope {
@@ -105,18 +103,14 @@ final class UsageStore {
 
             let day = calendar.startOfDay(for: event.date)
             summary.daily[day, default: 0] += event.totalTokens
-            hours[calendar.component(.hour, from: event.date), default: 0] += 1
             models[event.model, default: 0] += event.totalTokens
         }
 
         summary.activeDays = summary.daily.count
         summary.firstDay = summary.daily.keys.min()
-        summary.peakHour = hours.max { lhs, rhs in
-            // Bei Gleichstand gewinnt die frühere Stunde, sonst springt die
-            // Anzeige bei jedem Neuzeichnen.
-            lhs.value == rhs.value ? lhs.key > rhs.key : lhs.value < rhs.value
-        }?.key
         summary.topModel = models.max { lhs, rhs in
+            // Bei Gleichstand entscheidet der Name, sonst springt die Anzeige
+            // bei jedem Neuzeichnen.
             lhs.value == rhs.value ? lhs.key > rhs.key : lhs.value < rhs.value
         }?.key
         summary.longestStreak = Self.longestStreak(in: summary.daily.keys, calendar: calendar)

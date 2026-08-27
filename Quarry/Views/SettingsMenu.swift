@@ -2,74 +2,83 @@ import SwiftUI
 
 /// Der Knopf oben links, rechts neben Leistenschalter und Nutzung.
 ///
-/// Dahinter steht genau das, was man im Vorbeigehen umstellt: die Farbe und ob
-/// es hell oder dunkel ist. Sonst nichts.
-///
-/// Hier standen einmal auch die Freigaben und vier Verweise auf Fenster, die es
-/// woanders schon gibt. Die Freigaben sind dieselbe Einstellung wie die Kapsel
-/// unter dem Eingabefeld — zwei Orte für einen Schalter, und man traut keinem
-/// von beiden. Die Verweise führten dorthin, wohin ⌘, und die OpenClaw-Leiste
-/// ohnehin führen. Ein Menü wird nicht dadurch nützlich, dass alles darin steht.
+/// Er klappt nichts mehr auf, sondern öffnet die Einstellungen. Hier stand
+/// einmal ein eigenes kleines Menü mit Farbe und hell/dunkel, während alles
+/// Übrige in einem zweiten Fenster über ⌘, lag. Zwei Stellen mit demselben
+/// Namen, und an keiner davon war alles — wer die Farbe suchte, fand die
+/// Modelle, und umgekehrt. Jetzt führen beide Wege an denselben Ort.
 struct SettingsButton: View {
-    @State private var hovering = false
+    @Environment(AppState.self) private var state
 
     var body: some View {
-        QuarryMenu(width: 258) {
-            QuarryIcon(glyph: .gear, size: 15)
-                .foregroundStyle(hovering ? Theme.textPrimary : Theme.textSecondary)
-                .frame(width: 26, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(hovering ? 0.07 : 0)))
-                .contentShape(Rectangle())
-        } content: {
-            colorBlock
-            QuarryMenuDivider()
-            windowBlock
+        IconButton(glyph: .gear, size: 15, help: "Settings") {
+            state.showSettings = true
         }
-        .onHover { hovering = $0 }
-        .animation(Theme.fade, value: hovering)
-        .help("Settings")
     }
+}
 
-    // MARK: - Farbe
+// MARK: - Aussehen
 
-    private var colorBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("COLOUR")
-                    .sectionLabel()
-                Spacer(minLength: 0)
-                Text(Appearance.shared.matchingPreset?.label ?? "Custom")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.textTertiary)
+/// Farbe, hell/dunkel und Tempo — der Bereich „Look“ der Einstellungen.
+struct AppearanceSettingsView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsHeader(
+                title: "Look",
+                subtitle: "One tone runs through the whole app — buttons, marks, steps and "
+                    + "the running indicators are all the same colour, just at different "
+                    + "depths.")
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    block("COLOUR", detail: Appearance.shared.matchingPreset?.label ?? "Custom") {
+                        AccentSwatchRow(diameter: 21)
+                    }
+
+                    block("WINDOW") {
+                        QuarrySegmented(
+                            options: SchemePreference.allCases.map { ($0, $0.label) },
+                            selection: Binding(
+                                get: { Appearance.shared.scheme },
+                                set: { Appearance.shared.use($0) }))
+                    }
+
+                    block("MOTION") {
+                        Toggle("Calm motion", isOn: Binding(
+                            get: { Appearance.shared.calmMotion },
+                            set: { Appearance.shared.setCalmMotion($0) }))
+                            .toggleStyle(QuarryRowToggleStyle())
+                        Text("Slows the spinner, the breathing glyph and the light sweep — "
+                             + "it does not stop them. A mark that stands still no longer "
+                             + "says whether something is running.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 7)
-
-            AccentSwatchRow()
-                .padding(.horizontal, 8)
-                .padding(.bottom, 2)
         }
     }
 
-    // MARK: - Fenster
-
-    private var windowBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("WINDOW")
-                .sectionLabel()
-                .padding(.horizontal, 8)
-                .padding(.top, 5)
-
-            QuarrySegmented(
-                options: SchemePreference.allCases.map { ($0, $0.label) },
-                selection: Binding(
-                    get: { Appearance.shared.scheme },
-                    set: { Appearance.shared.use($0) }),
-                compact: true)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 6)
+    /// Überschrift, rechts eine Beiläufigkeit, darunter der Inhalt.
+    private func block(
+        _ title: String,
+        detail: String? = nil,
+        @ViewBuilder content: () -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(title).sectionLabel()
+                Spacer(minLength: 0)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+            content()
         }
     }
 }

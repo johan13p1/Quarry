@@ -36,6 +36,8 @@ struct SidebarView: View {
     /// Welches Projekt gerade unter einem gezogenen Chat liegt.
     @State private var dropTarget: UUID?
     @State private var looseTargeted = false
+    /// Im Vollbild rücken die Zeichen oben nach links auf.
+    var isFullScreen = false
     var onCollapse: () -> Void
 
     var body: some View {
@@ -55,7 +57,9 @@ struct SidebarView: View {
                     if !state.looseConversations.isEmpty {
                         looseBlock
                     }
-                    OpenClawSidebarSection()
+                    if state.openClawEnabled {
+                        OpenClawSidebarSection()
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 12)
@@ -64,7 +68,7 @@ struct SidebarView: View {
                 // Der OpenClaw-Block ist selbst schon Inhalt — steht er da,
                 // legte sich der Hinweis nur darüber.
                 if state.projects.isEmpty && state.conversations.isEmpty
-                    && !state.openClaw.isConfigured {
+                    && !(state.openClawEnabled && state.openClaw.isConfigured) {
                     emptyHint
                 }
             }
@@ -81,7 +85,8 @@ struct SidebarView: View {
     // MARK: - Kopfzeile
 
     /// Ganz oben in der Titelzeile, direkt rechts neben den Ampelknöpfen.
-    /// Weiter links geht nicht — dort sitzen sie.
+    /// Weiter links geht nicht — dort sitzen sie. Ausser im Vollbild: dort
+    /// sitzen sie nicht.
     private var header: some View {
         HStack(spacing: 2) {
             SidebarToggle(action: onCollapse)
@@ -89,7 +94,7 @@ struct SidebarView: View {
             SettingsButton()
             Spacer(minLength: 0)
         }
-        .padding(.leading, Theme.trafficLightInset)
+        .padding(.leading, Theme.titleBarLeadingInset(isFullScreen: isFullScreen))
         .padding(.trailing, 7)
         .frame(height: Theme.titleBarHeight)
     }
@@ -144,8 +149,11 @@ struct SidebarView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(dropTarget == project.id ? Theme.accentSoft : .clear))
         // Ein hierher gezogener Chat wandert in dieses Projekt.
-        .dropDestination(for: String.self) { ids, _ in
-            let moved = ids.compactMap(UUID.init(uuidString:))
+        .dropDestination(for: ChatReference.self) { chats, _ in
+            let moved = chats.compactMap { chat -> UUID? in
+                guard case .local(let id) = chat, state.containsChat(chat) else { return nil }
+                return id
+            }
             for id in moved { state.move(id, to: project.id) }
             return !moved.isEmpty
         } isTargeted: { targeted in
@@ -168,6 +176,13 @@ struct SidebarView: View {
                     QuarryIcon(glyph: .chevron, size: 9, weight: 2)
                         .foregroundStyle(Theme.textTertiary)
                         .rotationEffect(.degrees(project.isExpanded ? 90 : 0))
+                    // Solange der Codegraph gebaut wird, dreht sich hier etwas.
+                    // Mehr braucht es nicht: Der Bau kostet nichts, dauert
+                    // kurz, und wenn er scheitert, arbeitet Quarry wie zuvor.
+                    if state.graphify.state(for: project.folderURL ?? homeFolder).isBusy {
+                        ThinkingGlyph(size: 10)
+                            .help("Building the code graph …")
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -219,8 +234,11 @@ struct SidebarView: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(looseTargeted ? Theme.accentSoft : .clear))
-        .dropDestination(for: String.self) { ids, _ in
-            let moved = ids.compactMap(UUID.init(uuidString:))
+        .dropDestination(for: ChatReference.self) { chats, _ in
+            let moved = chats.compactMap { chat -> UUID? in
+                guard case .local(let id) = chat, state.containsChat(chat) else { return nil }
+                return id
+            }
             for id in moved { state.move(id, to: nil) }
             return !moved.isEmpty
         } isTargeted: { looseTargeted = $0 }
@@ -265,6 +283,8 @@ struct SidebarView: View {
         Task { @MainActor in renaming = .project(project) }
     }
 
+    private var homeFolder: URL { FileManager.default.homeDirectoryForCurrentUser }
+
     private func chooseFolder(for project: Project) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -302,7 +322,7 @@ private struct ChatRow: View {
                 .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.72))
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if selected && state.isRunning {
+            if state.localChat(convo.id).isRunning {
                 ThinkingGlyph(size: 11)
             }
         }
@@ -319,7 +339,7 @@ private struct ChatRow: View {
         .onTapGesture {
             withAnimation(Theme.glide) { state.selectLocal(convo.id) }
         }
-        .draggable(convo.id.uuidString) {
+        .draggable(ChatReference.local(convo.id)) {
             HStack(spacing: 7) {
                 QuarryIcon(glyph: .file, size: 11)
                 Text(convo.title).font(.system(size: 12)).lineLimit(1)

@@ -2,29 +2,34 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppState.self) private var state
+    @Environment(LocalChatSession.self) private var chat
+    @Environment(\.isChatPaneActive) private var isPaneActive
     var readingWidth: CGFloat = Theme.readingWidth
     /// Anhänge des nächsten Zugs — sie leben im Chat, nicht im Composer,
     /// damit Drag & Drop sie befüllen kann und ein Seitenwechsel sie hält.
-    @State private var attachments: [MessageAttachment] = []
+    private var attachments: [MessageAttachment] {
+        get { chat.attachments }
+        nonmutating set { chat.attachments = newValue }
+    }
     @State private var fileDropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
             // Der Verlauf erscheint erst, wenn tatsächlich etwas drinsteht.
             // Ein frisch angelegter Chat ist leer — und leer heißt Startseite.
-            if let conversation = state.currentConversation, !conversation.messages.isEmpty {
+            if let conversation = chat.currentConversation, !conversation.messages.isEmpty {
                 transcript(conversation)
             } else {
                 startPage
             }
 
-            if let error = state.lastError {
+            if let error = chat.lastError ?? (isPaneActive ? state.lastError : nil) {
                 errorBanner(error)
             }
 
-            ComposerView(readingWidth: readingWidth, attachments: $attachments)
+            ComposerView(readingWidth: readingWidth, attachments: Binding(get: { attachments }, set: { attachments = $0 }))
         }
-        .animation(Theme.fade, value: state.lastError == nil)
+        .animation(Theme.fade, value: chat.lastError == nil)
         .background(Theme.surface)
         .contentShape(Rectangle())
         .overlay {
@@ -33,23 +38,17 @@ struct ChatView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
-        // Derselbe Weg wie im OpenClaw-Chat: Ziel-Rahmen über der ganzen
-        // Fläche, Import über die gemeinsame Schleuse.
-        .dropDestination(for: URL.self) { urls, _ in
-            acceptDroppedFiles(urls)
-        } isTargeted: { targeted in
-            let shouldShow = targeted && canAcceptFileDrop
-            guard shouldShow != fileDropTargeted else { return }
-            withAnimation(Theme.snap) {
-                fileDropTargeted = shouldShow
-            }
-        }
+        .chatDropTarget(
+            canAcceptFiles: canAcceptFileDrop,
+            fileTargeted: $fileDropTargeted,
+            onFiles: acceptDroppedFiles,
+            onError: { chat.lastError = $0 })
     }
 
     // MARK: - Drag & Drop
 
     private var canAcceptFileDrop: Bool {
-        !state.isRunning && attachments.count < AttachmentImport.maximumCount
+        !chat.isRunning && attachments.count < AttachmentImport.maximumCount
     }
 
     private var fileDropOverlay: some View {
@@ -117,7 +116,7 @@ struct ChatView: View {
             }
             notices.append(contentsOf: result.errors)
             if !notices.isEmpty {
-                state.lastError = notices.joined(separator: "\n")
+                chat.lastError = notices.joined(separator: "\n")
             }
         }
         return true
@@ -148,9 +147,9 @@ struct ChatView: View {
 
     private var startHint: String {
         if state.models.isEmpty {
-            return "Add a model below to get started."
+            return "Add a model in Settings to get started."
         }
-        if let project = state.currentProject {
+        if let project = chat.currentProject {
             return "Project “\(project.name)” — ask something or hand over a task."
         }
         return "Ask something or hand over a task."
@@ -159,7 +158,7 @@ struct ChatView: View {
     private var workingDirectoryChip: some View {
         HStack(spacing: 6) {
             QuarryIcon(glyph: .folder, size: 12)
-            Text(state.workingDirectory.path)
+            Text(chat.workingDirectory.path)
                 .font(.system(.caption, design: .monospaced))
                 .lineLimit(1)
                 .truncationMode(.head)
@@ -182,15 +181,17 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Theme.transcriptSpacing) {
                     ForEach(items) { item in
-                        TranscriptItemView(item: item)
+                        TranscriptItemView(item: item,
+                                           isRunning: chat.isRunning && item.id == items.last?.id,
+                                           workingDirectory: chat.workingDirectory)
                     }
-                    if state.isRunning {
+                    if chat.isRunning {
                         ThinkingRow(
                             label: label(for: items),
-                            startedAt: state.runStartedAt,
-                            tokens: state.runInputTokens + state.runOutputTokens,
-                            inputTokens: state.runInputTokens,
-                            outputTokens: state.runOutputTokens)
+                            startedAt: chat.runStartedAt,
+                            tokens: chat.runInputTokens + chat.runOutputTokens,
+                            inputTokens: chat.runInputTokens,
+                            outputTokens: chat.runOutputTokens)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -211,7 +212,7 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .onChange(of: items.count) { scrollToBottom(proxy) }
             .onChange(of: conversation.messages.last?.content.count) { scrollToBottom(proxy) }
-            .onChange(of: state.isRunning) { scrollToBottom(proxy) }
+            .onChange(of: chat.isRunning) { scrollToBottom(proxy) }
             .onChange(of: conversation.id) { scrollToBottom(proxy) }
         }
     }
@@ -245,7 +246,8 @@ struct ChatView: View {
                 .textSelection(.enabled)
             Spacer(minLength: 0)
             Button {
-                state.lastError = nil
+                chat.lastError = nil
+                if isPaneActive { state.lastError = nil }
             } label: {
                 QuarryIcon(glyph: .close, size: 12)
             }

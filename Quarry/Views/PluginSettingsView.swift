@@ -13,20 +13,29 @@ struct PluginSettingsView: View {
                 subtitle: "MCP servers add tools to every chat. They run as programs "
                     + "on this Mac with your rights.")
 
-            if state.mcp.servers.isEmpty {
-                SettingsEmpty(
-                    title: "No plugins yet",
-                    detail: "Add an MCP server below — a name and the command that starts it.")
-            } else {
-                ScrollView {
-                    VStack(spacing: 6) {
+            ScrollView {
+                VStack(spacing: 6) {
+                    // Graphify steht über den Servern, weil es keiner ist:
+                    // Es liefert kein Werkzeug über eine Leitung, sondern
+                    // einen fertigen Graphen auf der Platte.
+                    GraphifyCard()
+
+                    if state.mcp.servers.isEmpty {
+                        Text("No MCP servers yet — add one below with a name and the "
+                             + "command that starts it.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    } else {
                         ForEach(state.mcp.servers) { server in
                             PluginRow(server: server)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
 
             SettingsFooter(title: "Add Plugin") { showAdd = true }

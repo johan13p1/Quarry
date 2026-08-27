@@ -60,12 +60,16 @@ struct UsagePanel: View {
     @Environment(AppState.self) private var state
     @State private var range: UsageRange = .all
 
+    /// Beide Blöcke teilen sich ein Raster, damit ihre Kacheln übereinander
+    /// stehen statt jeder Block in eigener Breite.
+    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+
     private var summary: UsageSummary { state.usage.summary(for: range) }
 
     var body: some View {
         let summary = summary
         let gateway = state.openClaw.usageTotals
-        let showsGateway = gateway.totalTokens > 0
+        let showsGateway = state.openClawEnabled && gateway.totalTokens > 0
 
         VStack(alignment: .leading, spacing: 14) {
             header
@@ -94,7 +98,10 @@ struct UsagePanel: View {
         // Diese Zahlen liegen nicht in der eigenen Ablage, sondern beim
         // Gateway. Einmal nachfragen, wenn die Übersicht aufgeht — sonst steht
         // hier der Stand vom letzten Ereignis.
-        .task { await state.openClaw.refreshSessions() }
+        .task {
+            guard state.openClawEnabled else { return }
+            await state.openClaw.refreshSessions()
+        }
     }
 
     // MARK: - OpenClaw
@@ -108,27 +115,20 @@ struct UsagePanel: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("OPENCLAW").sectionLabel()
 
-            // Drei Kacheln, nicht vier: Das Gateway meldet `inputTokens` und
-            // `outputTokens` für den letzten Zug, `totalTokens` aber für die
-            // ganze Sitzung. Nebeneinandergestellt lädt das zum Addieren ein,
-            // und die Summe geht nicht auf — dann sieht die Anzeige kaputt
-            // aus, obwohl nur zwei verschiedene Dinge nebeneinanderstehen.
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
-                spacing: 8
-            ) {
+            // Zwei Kacheln: wie viel über das Gateway lief und in wie vielen
+            // Sitzungen. Ein Preis stünde daneben nur als Schätzung, die kein
+            // Modell einlöst — was ein Token wirklich kostet, weiß der
+            // Anbieter, nicht Quarry.
+            //
+            // Dasselbe Raster wie unten, obwohl hier drei Plätze leer bleiben:
+            // So steht „Tokens“ genau über „Tokens“, und das ist der
+            // Vergleich, den man sucht. Auf zwei Spalten verteilt wären es
+            // zwei fast leere Kacheln über halbe Panelbreite.
+            LazyVGrid(columns: Self.columns, spacing: 8) {
                 StatCard(title: "Sessions", value: "\(totals.sessions)")
                 StatCard(title: "Tokens", value: Tokens.short(totals.totalTokens), accent: true)
-                StatCard(
-                    title: "Est. cost",
-                    value: totals.costUSD.map(Self.money) ?? "—")
             }
         }
-    }
-
-    /// Kleine Beträge brauchen ihre Nachkommastellen, große nicht.
-    private static func money(_ value: Double) -> String {
-        value < 1 ? String(format: "$%.4f", value) : String(format: "$%.2f", value)
     }
 
     // MARK: - Kopf
@@ -167,20 +167,16 @@ struct UsagePanel: View {
 
     // MARK: - Kacheln
 
+    /// Eine Reihe, fünf Zahlen. Die Aufteilung in ein- und ausgehende Token
+    /// stand hier lange daneben, ohne je eine Frage zu beantworten: Verbraucht
+    /// ist verbraucht, und wer die Aufteilung eines einzelnen Zuges sehen
+    /// will, findet sie an dessen Bilanz im Verlauf.
     private func cards(_ summary: UsageSummary) -> some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-            spacing: 8
-        ) {
+        LazyVGrid(columns: Self.columns, spacing: 8) {
             StatCard(title: "Requests", value: "\(summary.requests)")
-            StatCard(title: "Tokens in", value: Tokens.short(summary.inputTokens))
-            StatCard(title: "Tokens out", value: Tokens.short(summary.outputTokens))
-            StatCard(title: "Total", value: Tokens.short(summary.totalTokens), accent: true)
+            StatCard(title: "Tokens", value: Tokens.short(summary.totalTokens), accent: true)
             StatCard(title: "Active days", value: "\(summary.activeDays)")
             StatCard(title: "Longest streak", value: "\(summary.longestStreak)d")
-            StatCard(
-                title: "Peak hour",
-                value: summary.peakHour.map { String(format: "%02d:00", $0) } ?? "—")
             StatCard(title: "Top model", value: shortModel(summary.topModel))
         }
     }
@@ -221,6 +217,8 @@ private struct StatCard: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
+                // Lieber eine Spur kleiner als „Longest strea…“.
+                .minimumScaleFactor(0.85)
             Text(value)
                 .font(.system(size: 16, weight: .medium).monospacedDigit())
                 .contentTransition(.numericText())

@@ -68,14 +68,34 @@ final class OpenClawHub {
     private(set) var isStartingGateway = false
 
     private(set) var sessions: [OpenClawSession] = []
-    /// Welche Sitzung im Chat offen ist. `nil` heißt: der lokale Teil von
-    /// Quarry ist zu sehen, nicht OpenClaw.
+    /// Die fokussierte Sitzung. Weitere Spalten dürfen trotzdem OpenClaw zeigen.
     private(set) var selectedKey: String?
-    private(set) var messages: [ChatMessage] = []
+    var messages: [ChatMessage] { selectedKey.map { messages(for: $0) } ?? [] }
     /// Kontextstand und Verbrauch der offenen Sitzung, aus ihrem Verlauf
     /// gerechnet. Steht neben `messages`, weil beides aus derselben Antwort
     /// kommt und zusammen aktuell bleiben muss.
-    private(set) var contextUsage = OpenClawContextUsage()
+    var contextUsage: OpenClawContextUsage {
+        selectedKey.map { contextUsage(for: $0) } ?? OpenClawContextUsage()
+    }
+    private struct History {
+        var messages: [ChatMessage] = []
+        var usage = OpenClawContextUsage()
+    }
+    private var histories: [String: History] = [:]
+    private var historyGenerations: [String: Int] = [:]
+    @ObservationIgnored private var chatSessions: [String: OpenClawChatSession] = [:]
+
+    func chatSession(_ key: String) -> OpenClawChatSession {
+        if let session = chatSessions[key] { return session }
+        let session = OpenClawChatSession(hub: self, key: key)
+        chatSessions[key] = session
+        return session
+    }
+
+    func messages(for key: String) -> [ChatMessage] { histories[key]?.messages ?? [] }
+    func contextUsage(for key: String) -> OpenClawContextUsage {
+        histories[key]?.usage ?? OpenClawContextUsage()
+    }
 
     /// Was gerade läuft — je Sitzung, nicht nur für die offene.
     ///
@@ -107,9 +127,13 @@ final class OpenClawHub {
 
     /// Läuft in der offenen Sitzung gerade etwas?
     var isRunning: Bool { selectedKey.flatMap { runs[$0] } != nil }
-    var runStartedAt: Date? { selectedKey.flatMap { runs[$0]?.startedAt } }
-    var streamingText: String {
-        guard let key = selectedKey else { return "" }
+    var runStartedAt: Date? { runStartedAt(for: selectedKey) }
+
+    func runStartedAt(for key: String?) -> Date? { key.flatMap { runs[$0]?.startedAt } }
+    var streamingText: String { streamingText(for: selectedKey) }
+
+    func streamingText(for key: String?) -> String {
+        guard let key = key else { return "" }
         return runs[key]?.text ?? settledText[key] ?? ""
     }
 
@@ -117,7 +141,9 @@ final class OpenClawHub {
     func isRunning(_ key: String) -> Bool { runs[key] != nil }
 
     /// Was der Agent im offenen Chat gerade tut und schon getan hat.
-    var runCalls: [ToolCall] { selectedKey.flatMap { runs[$0]?.calls } ?? [] }
+    var runCalls: [ToolCall] { runCalls(for: selectedKey) }
+
+    func runCalls(for key: String?) -> [ToolCall] { key.flatMap { runs[$0]?.calls } ?? [] }
 
     /// Was über das Gateway insgesamt verbraucht wurde.
     ///
@@ -132,8 +158,6 @@ final class OpenClawHub {
         var inputTokens = 0
         var outputTokens = 0
         var totalTokens = 0
-        /// Nur, wo das Gateway sie schätzt. Nicht jedes Modell hat einen Preis.
-        var costUSD: Double?
     }
 
     var usageTotals: UsageTotals {
@@ -149,9 +173,6 @@ final class OpenClawHub {
             totals.inputTokens += input
             totals.outputTokens += output
             totals.totalTokens += total
-            if let cost = session.estimatedCostUSD {
-                totals.costUSD = (totals.costUSD ?? 0) + cost
-            }
         }
         return totals
     }
@@ -160,15 +181,19 @@ final class OpenClawHub {
     /// OpenClaw liefert hier Momentaufnahmen statt Token-Deltas für jeden
     /// Stream-Chunks; `reconcileRunTokens()` macht die Anzeige trotzdem
     /// sichtbar und aufsteigend.
-    var runTokens: Int {
-        selectedKey.flatMap { runs[$0]?.reportedTokens } ?? 0
+    var runTokens: Int { runTokens(for: selectedKey) }
+
+    func runTokens(for key: String?) -> Int {
+        key.flatMap { runs[$0]?.reportedTokens } ?? 0
     }
 
     /// `totalTokensFresh == false` heißt: Das Gateway kennt nur einen älteren
     /// Stand. Das Präfix in der Ansicht verhindert einen falschen Eindruck
     /// von Cent-genauer Abrechnung.
-    var runTokensAreEstimated: Bool {
-        guard let key = selectedKey, let run = runs[key] else { return false }
+    var runTokensAreEstimated: Bool { runTokensAreEstimated(for: selectedKey) }
+
+    func runTokensAreEstimated(for key: String?) -> Bool {
+        guard let key = key, let run = runs[key] else { return false }
         guard let session = sessions.first(where: { $0.key == key }) else { return true }
         return run.tokensAtStart == nil || session.totalTokensFresh != true
     }
@@ -212,8 +237,10 @@ final class OpenClawHub {
 
     /// OpenClaw meldet die zulässigen Stufen für Modell und Runtime. Eine
     /// statische Liste wäre falsch: etwa `ultra` gibt es nicht überall.
-    var availableThinkingStrengths: [ThinkingStrength] {
-        let sessionLevels = selectedKey
+    var availableThinkingStrengths: [ThinkingStrength] { availableThinkingStrengths(for: selectedKey) }
+
+    func availableThinkingStrengths(for key: String?) -> [ThinkingStrength] {
+        let sessionLevels = key
             .flatMap { key in sessions.first { $0.key == key } }
             .map(\.thinkingLevels) ?? []
         let resolved = sessionLevels.compactMap { ThinkingStrength(rawValue: $0.id) }
@@ -224,73 +251,87 @@ final class OpenClawHub {
 
     /// Tatsächlich für den offenen Chat aktive Stufe. Eine explizite
     /// Sitzungsstufe gewinnt vor dem Gateway-Standard und der lokalen Vorgabe.
-    var activeThinkingStrength: ThinkingStrength {
-        let session = selectedKey.flatMap { key in sessions.first { $0.key == key } }
+    var activeThinkingStrength: ThinkingStrength { activeThinkingStrength(for: selectedKey) }
+
+    func activeThinkingStrength(for key: String?) -> ThinkingStrength {
+        let session = key.flatMap { key in sessions.first { $0.key == key } }
 
         // Was am Gateway ausdrücklich gesetzt ist, gilt: Dort kann auch ein
         // anderer Kanal die Stufe verstellt haben.
         if let raw = session?.thinkingLevel,
            let strength = ThinkingStrength(rawValue: raw),
-           availableThinkingStrengths.contains(strength) {
+           availableThinkingStrengths(for: key).contains(strength) {
             return strength
         }
         // Dann, was hier gewählt wurde und drüben noch nicht angekommen ist.
         // Ohne diesen Schritt gewinnt gleich der Standard des Gateways, und
         // die eben eingestellte Stufe springt beim ersten Abgleich zurück.
-        if let key = selectedKey, let pending = localThinking[key],
-           availableThinkingStrengths.contains(pending) {
+        if let key = key, let pending = localThinking[key],
+           availableThinkingStrengths(for: key).contains(pending) {
             return pending
         }
         if let raw = session?.thinkingDefault,
            let strength = ThinkingStrength(rawValue: raw),
-           availableThinkingStrengths.contains(strength) {
+           availableThinkingStrengths(for: key).contains(strength) {
             return strength
         }
-        if availableThinkingStrengths.contains(thinkingStrength) { return thinkingStrength }
+        if availableThinkingStrengths(for: key).contains(thinkingStrength) { return thinkingStrength }
         if let defaultThinkingStrength,
-           availableThinkingStrengths.contains(defaultThinkingStrength) {
+           availableThinkingStrengths(for: key).contains(defaultThinkingStrength) {
             return defaultThinkingStrength
         }
-        return availableThinkingStrengths.first ?? thinkingStrength
+        return availableThinkingStrengths(for: key).first ?? thinkingStrength
     }
 
-    private var selectedSession: OpenClawSession? {
-        selectedKey.flatMap { key in sessions.first { $0.key == key } }
+    private var selectedSession: OpenClawSession? { session(for: selectedKey) }
+
+    private func session(for key: String?) -> OpenClawSession? {
+        key.flatMap { key in sessions.first { $0.key == key } }
     }
 
     /// Das für diesen Chat ausgewählte Modell. Solange ein neuer Chat noch
     /// nicht im Gateway angelegt ist, gewinnt die Wahl im Composer.
-    var activeModelReference: String? {
-        if let key = selectedKey, let local = localModelSelections[key] {
+    var activeModelReference: String? { activeModelReference(for: selectedKey) }
+
+    func activeModelReference(for key: String?) -> String? {
+        if let key = key, let local = localModelSelections[key] {
             return local.modelID ?? primaryModel
         }
-        return selectedSession?.modelReference ?? primaryModel
+        return session(for: key)?.modelReference ?? primaryModel
     }
 
-    var activeModel: OpenClawModel? {
-        models.first { $0.matches(reference: activeModelReference) }
+    var activeModel: OpenClawModel? { activeModel(for: selectedKey) }
+
+    func activeModel(for key: String?) -> OpenClawModel? {
+        models.first { $0.matches(reference: activeModelReference(for: key)) }
     }
 
-    var activeModelLabel: String {
-        activeModel?.label ?? activeModelReference ?? "OpenClaw agent"
+    var activeModelLabel: String { activeModelLabel(for: selectedKey) }
+
+    func activeModelLabel(for key: String?) -> String {
+        activeModel(for: key)?.label ?? activeModelReference(for: key) ?? "OpenClaw agent"
     }
 
-    var isUsingGatewayDefaultModel: Bool {
-        guard let key = selectedKey else { return true }
+    var isUsingGatewayDefaultModel: Bool { isUsingGatewayDefaultModel(for: selectedKey) }
+
+    func isUsingGatewayDefaultModel(for key: String?) -> Bool {
+        guard let key = key else { return true }
         if let local = localModelSelections[key] {
             if case .gatewayDefault = local { return true }
             return false
         }
-        guard let active = activeModelReference, let primaryModel else { return true }
+        guard let active = activeModelReference(for: key), let primaryModel else { return true }
         return OpenClawModelReference.matches(active, primaryModel)
     }
 
-    func isActiveModel(_ model: OpenClawModel) -> Bool {
-        model.matches(reference: activeModelReference)
+    func isActiveModel(_ model: OpenClawModel, for key: String? = nil) -> Bool {
+        model.matches(reference: activeModelReference(for: key ?? selectedKey))
     }
 
-    var isModelSwitching: Bool {
-        selectedKey.map { patchingModels.contains($0) } ?? false
+    var isModelSwitching: Bool { isModelSwitching(for: selectedKey) }
+
+    func isModelSwitching(for key: String?) -> Bool {
+        key.map { patchingModels.contains($0) || sendingKeys.contains($0) } ?? false
     }
 
     /// Das Kontextfenster der offenen Sitzung.
@@ -298,8 +339,10 @@ final class OpenClawHub {
     /// Fällt auf die Vorgabe des Gateways zurück: Vorher stand in einem neuen
     /// Chat „Not reported“, obwohl das Fenster längst feststeht — es hatte nur
     /// noch niemand danach gefragt.
-    var activeContextTokens: Int? {
-        selectedSession?.contextTokens ?? activeModel?.contextTokens ?? defaultContextTokens
+    var activeContextTokens: Int? { activeContextTokens(for: selectedKey) }
+
+    func activeContextTokens(for key: String?) -> Int? {
+        session(for: key)?.contextTokens ?? activeModel(for: key)?.contextTokens ?? defaultContextTokens
     }
 
     var thinkingStrengthIndex: Int {
@@ -326,25 +369,17 @@ final class OpenClawHub {
     /// Auffrischen aus der Leiste, weil `sessions.list` ihn nicht kennt.
     private var pendingKeys: Set<String> = []
     private var pump: Task<Void, Never>?
-    private var historyReload: Task<Void, Never>?
+    private var historyReloads: [String: Task<Void, Never>] = [:]
+    private var sendingKeys: Set<String> = []
     private var sessionsRefresh: Task<Void, Never>?
-    /// Die Nachrichtenevents sind pro Gateway-Verbindung genau für eine
-    /// Sitzung abonniert. Diese Kennung ist absichtlich getrennt von
-    /// `selectedKey`: Ein neuer lokaler Platzhalter ist sofort ausgewählt,
-    /// aber erst `open` meldet ihn beim Gateway an.
-    private var subscribedMessageKey: String?
-    /// Wohin das Abo gehört. `subscribedMessageKey` sagt, wo es steht.
-    /// Zwischen beiden vermittelt `syncMessageSubscription()` — und zwar
-    /// immer nur einer zur Zeit. Vorher lief das Umhängen nebenläufig in
-    /// `open`, und ein schnelles A → B → A konnte sich selbst überholen: Der
-    /// Wechsel nach B meldete A ab, der Rückweg hielt A für noch angemeldet
-    /// und meldete es nicht wieder an. Der Chat sah verbunden aus und bekam
-    /// doch kein einziges Ereignis mehr.
-    private var desiredMessageKey: String?
+    /// Alle sichtbaren Spalten bleiben abonniert; Fokuswechsel hängen die
+    /// anderen nicht mehr ab. Ein einzelner Abgleich serialisiert Änderungen.
+    private var visibleMessageKeys: Set<String> = []
+    private var subscribedMessageKeys: Set<String> = []
     private var isSyncingSubscription = false
-    /// Mehrere schnelle Klicks auf Chats dürfen nicht dazu führen, dass ein
-    /// älterer, langsamer Subscribe-Aufruf die neue Auswahl überschreibt.
-    private var selectionGeneration = 0
+    private var desiredMessageKeys: Set<String> {
+        visibleMessageKeys.union(selectedKey.map { [$0] } ?? [])
+    }
     /// Alle Verbindungsversuche sind generationengebunden. So dürfen ein
     /// zweites Fenster oder ein alter Retry keine neuere Statuslage mehr
     /// überschreiben.
@@ -423,6 +458,15 @@ final class OpenClawHub {
     /// Ob überhaupt ein OpenClaw auf diesem Rechner eingerichtet ist. Danach
     /// richtet sich, ob die Leiste den Bereich zeigt.
     var isConfigured: Bool { OpenClawConfig.resolve() != nil }
+
+    /// Der Bereich ist abgeschaltet. Dann wird weder verbunden noch nach einem
+    /// Abbruch wiederaufgebaut.
+    ///
+    /// Der Schalter dafür steht in den Einstellungen; hier steht nur sein
+    /// Ergebnis. Ohne diese Sperre käme ein spät eintreffender Leitungsabbruch
+    /// über `scheduleReconnect()` zurück und baute im Hintergrund eine
+    /// Verbindung auf, die niemand mehr sehen kann.
+    var isSuspended = false
 
     /// Die Adresse der OpenClaw-Weboberfläche zum eingestellten Gateway.
     ///
@@ -507,17 +551,13 @@ final class OpenClawHub {
         status = .offline
         if !keepingSelection {
             sessions = []
-            messages = []
-            contextUsage = OpenClawContextUsage()
             selectedKey = nil
-            desiredMessageKey = nil
-            selectionGeneration &+= 1
         }
-        subscribedMessageKey = nil
+        subscribedMessageKeys.removeAll()
         runs.removeAll()
         stopRunTicker()
-        historyReload?.cancel()
-        historyReload = nil
+        for reload in historyReloads.values { reload.cancel() }
+        historyReloads.removeAll()
         // Der Event-Pump bleibt absichtlich bestehen. Das zugrunde liegende
         // AsyncStream ist einmalig; würde sein Consumer bei jedem Reconnect
         // gecancelt, wäre der Stream für alle späteren Leitungen terminiert.
@@ -532,8 +572,9 @@ final class OpenClawHub {
         else { return }
         isReconnecting = true
         defer { isReconnecting = false }
-        if selectedKey != nil { isRecovering = true }
-        let generation = beginDisconnect(keepingSelection: selectedKey != nil)
+        let hasVisibleSessions = !desiredMessageKeys.isEmpty
+        if hasVisibleSessions { isRecovering = true }
+        let generation = beginDisconnect(keepingSelection: hasVisibleSessions)
         await client.disconnect()
         guard generation == connectionAttemptGeneration,
               !isStartingGateway
@@ -551,7 +592,8 @@ final class OpenClawHub {
     /// OpenClaw seine Sidecars noch vorbereitet. Ein einzelner Versuch würde
     /// dann dauerhaft als Fehler stehen bleiben.
     func connectWithRetry() async {
-        guard !isReconnecting,
+        guard !isSuspended,
+              !isReconnecting,
               !isStartingGateway,
               status != .connecting,
               !status.isOnline
@@ -655,9 +697,9 @@ final class OpenClawHub {
     /// Chat nach einem Abriss stumm: keine Deltas, keine Werkzeugzeilen,
     /// nichts, bis jemand zufällig den Chat wechselt und zurückkommt.
     private func restoreOpenSession() async {
-        subscribedMessageKey = nil
-        guard let key = selectedKey else { return }
-        await open(key)
+        subscribedMessageKeys.removeAll()
+        await syncMessageSubscription()
+        for key in desiredMessageKeys { await loadHistory(for: key) }
     }
 
     private func refreshAgent() async {
@@ -768,12 +810,14 @@ final class OpenClawHub {
     /// Ändert nicht nur Quarrys nächste Anfrage, sondern die echte
     /// OpenClaw-Sitzung. So stimmen Regler, Gateway und spätere Nachrichten
     /// auch nach einem Neustart überein.
-    func setThinkingStrength(_ strength: ThinkingStrength) {
-        guard availableThinkingStrengths.contains(strength),
-              strength != activeThinkingStrength else { return }
-        thinkingStrength = strength
-
-        guard let key = selectedKey else { return }
+    func setThinkingStrength(_ strength: ThinkingStrength, for requestedKey: String? = nil) {
+        let key = requestedKey ?? selectedKey
+        guard availableThinkingStrengths(for: key).contains(strength),
+              strength != activeThinkingStrength(for: key) else { return }
+        guard let key else {
+            thinkingStrength = strength
+            return
+        }
         // Die Wahl gilt ab sofort — auch für die nächste Nachricht, die mit
         // ihrer Stufe hinausgeht, bevor das Gateway die Sitzung überhaupt hat.
         localThinking[key] = strength
@@ -794,7 +838,7 @@ final class OpenClawHub {
                     "thinkingLevel": .string(strength.rawValue),
                 ]))
             } catch {
-                self.report(error)
+                self.report(error, for: key)
             }
             // So oder so nicht noch einmal: Entweder führt das Gateway die
             // Stufe jetzt selbst, oder es hat sie abgelehnt — und dann ändert
@@ -814,12 +858,12 @@ final class OpenClawHub {
     /// Bei einem laufenden Zug übernimmt OpenClaw die Änderung an seiner
     /// nächsten sicheren Umschaltstelle. Das ist besser als einen Denkzug
     /// mitten in einer Antwort zu zerreißen.
-    func setModel(_ model: OpenClawModel?) {
+    func setModel(_ model: OpenClawModel?, for requestedKey: String? = nil) {
         // Auf der Startseite gibt es noch keinen Chat. Eine echte Modellwahl
         // darf dort trotzdem schon vorbereitet werden; die neue Sitzung bleibt
         // lokal, bis der Nutzer die erste Nachricht abschickt.
-        guard selectedKey != nil || model != nil else { return }
-        let key = selectedKey ?? newSession()
+        guard requestedKey != nil || selectedKey != nil || model != nil else { return }
+        let key = requestedKey ?? selectedKey ?? newSession()
         guard !patchingModels.contains(key) else { return }
 
         let selection = model.map { ModelSelection.model($0.id) } ?? .gatewayDefault
@@ -827,14 +871,14 @@ final class OpenClawHub {
         // `sessions.list` zeigt den effektiven Wert, nicht zwingend, ob er
         // explizit festgepinnt wurde. „Gateway default“ darf daher auch bei
         // bereits gleich aussehender Wahl einen alten Pin zuverlässig lösen.
-        if let model, isActiveModel(model), !isUsingGatewayDefaultModel { return }
+        if let model, isActiveModel(model, for: key), !isUsingGatewayDefaultModel(for: key) { return }
 
         // Die Kapsel darf sofort die gewählte Wahl zeigen. Bei einem frischen
         // Chat gibt es noch nichts zu patchen; `prepareSelectedModel` legt ihn
         // erst unmittelbar vor der ersten Nachricht mit dieser Wahl an.
         localModelSelections[key] = selection
 
-        guard selectedSession?.sessionID != nil else { return }
+        guard session(for: key)?.sessionID != nil else { return }
         patchModel(key: key, selection: selection)
     }
 
@@ -861,7 +905,7 @@ final class OpenClawHub {
                 if self.localModelSelections[key] == selection {
                     self.localModelSelections[key] = nil
                 }
-                self.report(error)
+                self.report(error, for: key)
             }
             self.patchingModels.remove(key)
             await self.refreshSessions()
@@ -887,7 +931,7 @@ final class OpenClawHub {
     /// ganz neuer Chat wirklich mit etwa Sol statt kurz mit dem Defaultmodell.
     private func prepareSelectedModel(for key: String) async throws {
         guard let selection = localModelSelections[key] else { return }
-        guard selectedSession?.sessionID == nil else { return }
+        guard session(for: key)?.sessionID == nil else { return }
 
         guard let modelID = selection.modelID else {
             localModelSelections[key] = nil
@@ -907,69 +951,54 @@ final class OpenClawHub {
         await refreshSessions()
     }
 
-    /// Eine Sitzung öffnen: Verlauf holen und ihre Änderungen abonnieren.
+    /// Fokus und sichtbare Sitzungen sind getrennt. Jede Spalte lädt in ihren
+    /// eigenen Cache, auch wenn während der Antwort eine andere aktiv wird.
     func open(_ key: String) async {
-        selectionGeneration &+= 1
-        let selection = selectionGeneration
-
-        // Die Auswahl gehört vor den ersten `await`. Sonst kann ein langsamer
-        // Unsubscribe-Aufruf beim schnellen Wechsel A → B noch A sichtbar
-        // machen oder dessen Verlauf in B zeichnen.
-        if selectedKey != key {
-            // Der zuletzt fertig gewordene Text gehört zu dem Chat, den wir
-            // gerade verlassen. Bliebe er stehen, stünde er beim Zurückkommen
-            // einen Augenblick allein da, bevor sein Verlauf nachkommt.
-            if let previous = selectedKey { settledText[previous] = nil }
-            selectedKey = key
-            messages = []
-            contextUsage = OpenClawContextUsage()
-        }
-
-        desiredMessageKey = key
+        selectedKey = key
         await syncMessageSubscription()
-        await loadHistory(for: key, selection: selection)
+        await loadHistory(for: key)
     }
 
-    /// Hängt das Nachrichtenabo dorthin, wo es hingehört — Schritt für
-    /// Schritt und immer nur einmal gleichzeitig.
-    ///
-    /// Läuft bereits ein Abgleich, kehrt dieser Aufruf sofort zurück: Der
-    /// laufende sieht das neue Ziel und arbeitet weiter, bis Stand und Wunsch
-    /// übereinstimmen. Deshalb die Schleife statt eines geraden Wegs — wer
-    /// während des Anmeldens weiterklickt, ändert nur das Ziel.
+    func showSessions(_ keys: Set<String>) async {
+        let added = keys.subtracting(visibleMessageKeys)
+        visibleMessageKeys = keys
+        await syncMessageSubscription()
+        for key in added { await loadHistory(for: key) }
+    }
+
     private func syncMessageSubscription() async {
         guard !isSyncingSubscription else { return }
         isSyncingSubscription = true
         defer { isSyncingSubscription = false }
 
-        while subscribedMessageKey != desiredMessageKey {
-            // Ohne Leitung gibt es drüben ohnehin kein Abo mehr. Was danach
-            // gilt, stellt `loadWorkspace` auf der neuen Leitung wieder her.
+        while subscribedMessageKeys != desiredMessageKeys {
             guard status.isOnline else {
-                subscribedMessageKey = nil
+                subscribedMessageKeys.removeAll()
                 return
             }
-            if let current = subscribedMessageKey {
-                subscribedMessageKey = nil
+            let generation = connectionAttemptGeneration
+            if let old = subscribedMessageKeys.subtracting(desiredMessageKeys).sorted().first {
                 _ = try? await client.call(
-                    "sessions.messages.unsubscribe", .object(["key": .string(current)]))
-                continue
+                    "sessions.messages.unsubscribe", .object(["key": .string(old)]))
+                guard generation == connectionAttemptGeneration else { continue }
+                subscribedMessageKeys.remove(old)
+            } else if let next = desiredMessageKeys.subtracting(subscribedMessageKeys).sorted().first {
+                do {
+                    _ = try await client.call(
+                        "sessions.messages.subscribe", .object(["key": .string(next)]))
+                    guard generation == connectionAttemptGeneration else { continue }
+                    subscribedMessageKeys.insert(next)
+                } catch {
+                    guard generation == connectionAttemptGeneration else { continue }
+                    report(error, for: next)
+                    return
+                }
             }
-            guard let target = desiredMessageKey else { return }
-            // Nicht „sessionKey“: diese Methoden nennen den Schlüssel
-            // schlicht „key“, anders als chat.history nebenan.
-            _ = try? await client.call(
-                "sessions.messages.subscribe", .object(["key": .string(target)]))
-            subscribedMessageKey = target
         }
     }
 
     func closeSession() {
-        selectionGeneration &+= 1
         selectedKey = nil
-        messages = []
-        contextUsage = OpenClawContextUsage()
-        desiredMessageKey = nil
         Task { await self.syncMessageSubscription() }
     }
 
@@ -990,8 +1019,6 @@ final class OpenClawHub {
         pendingKeys.insert(key)
         sessions.insert(placeholder(for: key), at: 0)
         selectedKey = key
-        messages = []
-        contextUsage = OpenClawContextUsage()
         return key
     }
 
@@ -1026,34 +1053,37 @@ final class OpenClawHub {
         settledText[key] = nil
         localThinking[key] = nil
         localModelSelections[key] = nil
+        histories[key] = nil
+        historyGenerations[key, default: 0] += 1
+        historyReloads.removeValue(forKey: key)?.cancel()
+        chatSessions[key] = nil
         if selectedKey == key { closeSession() }
         _ = try? await client.call("sessions.delete", .object(["key": .string(key)]))
     }
 
-    private func loadHistory(
-        for requestedKey: String? = nil,
-        selection: Int? = nil
-    ) async {
-        guard let key = requestedKey ?? selectedKey else { return }
+    private func loadHistory(for key: String) async {
+        guard status.isOnline else { return }
+        historyGenerations[key, default: 0] += 1
+        let revision = historyGenerations[key]
+        let connection = connectionAttemptGeneration
         do {
             let payload = try await client.call(
                 "chat.history", .object(["sessionKey": .string(key), "limit": .int(200)]))
-            // Zwischenzeitlich umgeschaltet? Dann gehört die Antwort nicht mehr hierher.
-            guard selectedKey == key,
-                  selection.map({ $0 == selectionGeneration }) ?? true
-            else { return }
-            messages = mergingLocalAttachments(into: OpenClawTranscript.messages(from: payload))
-            contextUsage = OpenClawTranscript.usage(from: payload)
+            guard historyGenerations[key] == revision,
+                  connection == connectionAttemptGeneration else { return }
+            histories[key] = History(
+                messages: mergingLocalAttachments(
+                    into: OpenClawTranscript.messages(from: payload), for: key),
+                usage: OpenClawTranscript.usage(from: payload))
             settledText[key] = nil
         } catch let fault as GatewayFault where fault.code == "NOT_FOUND" {
-            messages = []
-            contextUsage = OpenClawContextUsage()
-            settledText[key] = nil
+            guard historyGenerations[key] == revision,
+                  connection == connectionAttemptGeneration else { return }
+            histories[key] = histories[key] ?? History()
         } catch {
-            // Der zuletzt gelesene Text bleibt absichtlich stehen: Ein
-            // fehlgeschlagener Nachladeversuch soll die Antwort nicht
-            // wegnehmen, die gerade noch da war.
-            report(error)
+            guard historyGenerations[key] == revision,
+                  connection == connectionAttemptGeneration else { return }
+            report(error, for: key)
         }
     }
 
@@ -1063,8 +1093,8 @@ final class OpenClawHub {
     /// Nutzernachricht. Die Idempotency-ID ist der präzise Match; der
     /// Zeit/Text-Fallback deckt ältere Gateways ab, die diese ID im Verlauf
     /// nicht zurückgeben.
-    private func mergingLocalAttachments(into history: [ChatMessage]) -> [ChatMessage] {
-        var remaining = messages.filter {
+    private func mergingLocalAttachments(into history: [ChatMessage], for key: String) -> [ChatMessage] {
+        var remaining = messages(for: key).filter {
             $0.role == .user && !$0.displayAttachments.isEmpty
         }
         guard !remaining.isEmpty else { return history }
@@ -1107,27 +1137,29 @@ final class OpenClawHub {
     }
 
     /// Verlauf nachladen, aber nicht bei jedem einzelnen Ereignis.
-    private func scheduleHistoryReload() {
-        historyReload?.cancel()
-        historyReload = Task { [weak self] in
+    private func scheduleHistoryReload(for key: String) {
+        historyReloads[key]?.cancel()
+        historyReloads[key] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            await self?.loadHistory()
+            await self?.loadHistory(for: key)
         }
     }
 
     // MARK: - Senden
 
     @discardableResult
-    func send(_ text: String, attachments: [OpenClawAttachment] = []) async -> Bool {
+    func send(_ text: String, attachments: [OpenClawAttachment] = [], in requestedKey: String? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), status.isOnline else { return false }
-        let key = selectedKey ?? newSession()
+        let key = requestedKey ?? selectedKey ?? newSession()
+        guard !isRunning(key), sendingKeys.insert(key).inserted else { return false }
+        defer { sendingKeys.remove(key) }
 
         do {
             try await prepareSelectedModel(for: key)
         } catch {
-            report(error)
+            report(error, for: key)
             return false
         }
 
@@ -1138,7 +1170,8 @@ final class OpenClawHub {
             trimmed,
             id: UUID(stableFrom: idempotencyKey),
             attachments: attachments.map(\.messageAttachment))
-        messages.append(optimisticMessage)
+        historyGenerations[key, default: 0] += 1
+        histories[key, default: History()].messages.append(optimisticMessage)
         beginRun(key)
 
         // Ein neuer Chat trägt seinen Namen bisher nur hier; die erste
@@ -1151,21 +1184,21 @@ final class OpenClawHub {
             try await client.sendMessage(
                 sessionKey: key,
                 text: trimmed,
-                thinking: activeThinkingStrength.rawValue,
+                thinking: activeThinkingStrength(for: key).rawValue,
                 attachments: attachments,
                 idempotencyKey: idempotencyKey)
             return true
         } catch {
             runs.removeValue(forKey: key)
             if runs.isEmpty { stopRunTicker() }
-            messages.removeAll { $0.id == optimisticMessage.id }
-            report(error)
+            histories[key]?.messages.removeAll { $0.id == optimisticMessage.id }
+            report(error, for: key)
             return false
         }
     }
 
-    func abort() async {
-        guard let key = selectedKey else { return }
+    func abort(in requestedKey: String? = nil) async {
+        guard let key = requestedKey ?? selectedKey else { return }
         runs.removeValue(forKey: key)
         if runs.isEmpty { stopRunTicker() }
         _ = try? await client.call("sessions.abort", .object(["key": .string(key)]))
@@ -1345,7 +1378,7 @@ final class OpenClawHub {
                     // längst nichts mehr passiert. Das sieht aus wie eine App,
                     // die hängt, und ist doch nur eine, die nicht zuhört.
                     if let message = data?["error"]?.stringValue {
-                        lastError = "OpenClaw: \(message)"
+                        chatSession(key).error = "OpenClaw: \(message)"
                     }
                     finishRun(key)
                 default:
@@ -1367,8 +1400,8 @@ final class OpenClawHub {
         case "session.message", "session.tool":
             // Auch andere Kanäle schreiben in diese Sitzung — Telegram etwa.
             // Solange dort kein Zug läuft, holen wir den Verlauf nach.
-            guard event.sessionKey == selectedKey, !isRunning else { return }
-            scheduleHistoryReload()
+            guard let key = event.sessionKey, desiredMessageKeys.contains(key), !isRunning(key) else { return }
+            scheduleHistoryReload(for: key)
 
         case "sessions.changed":
             scheduleSessionsRefresh()
@@ -1393,7 +1426,7 @@ final class OpenClawHub {
         connectionAttemptGeneration &+= 1
         lastConnectionShouldRetry = true
         status = .failed(reason)
-        subscribedMessageKey = nil
+        subscribedMessageKeys.removeAll()
         runs.removeAll()
         stopRunTicker()
         scheduleReconnect()
@@ -1561,11 +1594,11 @@ final class OpenClawHub {
     private func finishRun(_ key: String) {
         guard let run = runs.removeValue(forKey: key) else { return }
         if runs.isEmpty { stopRunTicker() }
-        if key == selectedKey {
+        if desiredMessageKeys.contains(key) {
             if !run.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 settledText[key] = run.text
             }
-            scheduleHistoryReload()
+            scheduleHistoryReload(for: key)
         } else {
             settledText[key] = nil
         }
@@ -1584,7 +1617,11 @@ final class OpenClawHub {
 
     // MARK: - Fehler
 
-    private func report(_ error: Error) {
+    private func report(_ error: Error, for key: String? = nil) {
+        if let key {
+            chatSession(key).error = error.localizedDescription
+            return
+        }
         if let fault = error as? GatewayFault {
             lastError = fault.errorDescription
         } else {
@@ -1598,7 +1635,7 @@ final class OpenClawHub {
     /// wegzuwerfen. Manuelles Disconnect erhöht `retryGeneration` und macht
     /// einen bereits wartenden Versuch dadurch wirkungslos.
     private func scheduleReconnect() {
-        guard isConfigured, !isReconnecting, !isStartingGateway else { return }
+        guard !isSuspended, isConfigured, !isReconnecting, !isStartingGateway else { return }
         isRecovering = true
         Task { [weak self] in
             await self?.connectWithRetry()

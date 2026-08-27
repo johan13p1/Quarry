@@ -226,8 +226,19 @@ final class Appearance {
     ///
     /// Früher ein volles Farbrad — sieben Töne, durch die die Denk-Glyphe
     /// gewandert ist. Jetzt derselbe Weg, aber im eigenen Ton: er atmet
-    /// zwischen tief und blass, statt die Farbe zu wechseln. Die Bewegung
-    /// bleibt, der Regenbogen geht.
+    /// zwischen tief und hell, statt die Farbe zu wechseln.
+    ///
+    /// Geatmet wird über die Helligkeit, nicht über die Sättigung. Vorher lief
+    /// beides zusammen nach oben, und am Scheitel stand dann eine fast weiße
+    /// Farbe: Amber verlor von 0.62 Sättigung auf 0.40 und lief zugleich auf
+    /// volle Helligkeit, Moss fiel auf 0.22 — das ist kein blasser Grünton
+    /// mehr, das ist Grau. Ausgerechnet im hellsten Moment, also dem, den das
+    /// Auge in einer laufenden Anzeige greift, war der Leitton nicht mehr zu
+    /// erkennen.
+    ///
+    /// Jetzt wird an beiden Enden leicht nachgesättigt statt gewaschen, und
+    /// nach unten liegt mehr Weg als nach oben: Aufhellen zieht jede Farbe
+    /// Richtung Weiß, Abdunkeln lässt sie ihre eigene bleiben.
     ///
     /// Einmal gerechnet: wo sechzigmal in der Sekunde gezeichnet wird, hat
     /// kein Farbmischen etwas verloren.
@@ -235,7 +246,8 @@ final class Appearance {
         let steps = 96
         return (0..<steps).map { index in
             let wave = sin(Double(index) / Double(steps) * 2 * .pi)
-            return resolve(spec, shift: 0.13 * wave, wash: 0.17 * wave)
+            let shift = wave < 0 ? 0.16 * wave : 0.05 * wave
+            return resolve(spec, shift: shift, wash: -0.10 * abs(wave))
         }
     }
 

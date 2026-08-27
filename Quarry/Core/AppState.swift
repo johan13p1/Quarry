@@ -9,25 +9,34 @@ final class AppState {
     var projects: [Project] = []
     var conversations: [Conversation] = []
     var models: [ModelProfile] = []
-    var selectedConversationID: UUID?
+    let workspace = ChatWorkspace()
+    var selectedConversationID: UUID? {
+        get {
+            guard case .local(let id) = workspace.activeChat else { return nil }
+            return id
+        }
+        set { workspace.select(newValue.map(ChatReference.local)) }
+    }
+    @ObservationIgnored private var localChats: [UUID: LocalChatSession] = [:]
+    @ObservationIgnored private lazy var emptyChat = LocalChatSession(state: self, conversationID: nil)
 
     // Modell, Berechtigung und Agent-Modus gehören je Chat. Die drei
     // folgenden Variablen sind Durchgriffe auf den ausgewählten Chat, damit
     // bestehender Code weiterliest wie zuvor — geschrieben wird aber in den
     // Chat, nicht in eine globale Einstellung.
     var selectedModelID: UUID? {
-        get { currentConversation?.modelID ?? standaloneModelID }
+        get { currentConversation?.modelID ?? defaultModelID }
         set {
             if let idx = conversations.firstIndex(where: { $0.id == selectedConversationID }) {
                 conversations[idx].modelID = newValue
                 persistConversations()
             }
-            standaloneModelID = newValue
+            defaultModelID = newValue
         }
     }
     /// Träger des Modells, solange kein Chat gewählt ist — im Betrieb kaum
     /// erreichbar, da immer ein Chat offen ist.
-    @ObservationIgnored private var standaloneModelID: UUID?
+    var defaultModelID: UUID?
 
     var permissionLevel: PermissionLevel {
         get { currentConversation?.resolvedPermissionLevel ?? .askOnWrite }
@@ -50,12 +59,12 @@ final class AppState {
     }
 
     /// Läuft gerade eine Agent-Schleife?
-    var isRunning = false
+    var isRunning: Bool { localChat(selectedConversationID).isRunning }
     /// Startzeit des laufenden Zuges — Grundlage für die Uhr im Verlauf.
-    var runStartedAt: Date?
+    var runStartedAt: Date? { localChat(selectedConversationID).runStartedAt }
     /// Token des laufenden Zuges, laufend nachgeführt.
-    var runInputTokens = 0
-    var runOutputTokens = 0
+    var runInputTokens: Int { localChat(selectedConversationID).runInputTokens }
+    var runOutputTokens: Int { localChat(selectedConversationID).runOutputTokens }
 
     /// Was die Modelle bisher gekostet haben.
     let usage = UsageStore()
@@ -67,6 +76,7 @@ final class AppState {
     /// Agenten, nicht an seiner Stelle: derselbe Verlauf, dieselbe Leiste,
     /// aber die Arbeit macht drüben das Gateway.
     let openClaw = OpenClawHub()
+    let graphify = Graphify()
 
     /// Agent-Modus: das gewählte Modell führt, die Mannschaft bekommt
     /// Teilaufgaben ab. Der Schalter liegt je Chat — der Durchgriff darauf
@@ -83,12 +93,79 @@ final class AppState {
     /// Dialog „Modell hinzufügen“. Liegt hier statt in einer View, damit er
     /// aus Menüs heraus zuverlässig aufgeht.
     var showAddModel = false
+    /// Ob das Einstellungsblatt offen ist. Es liegt im Fenster, nicht in einer
+    /// eigenen `Settings`-Szene — siehe `SettingsButton`.
+    var showSettings = false
+    /// Der einmalige Hinweis auf Graphify. Steht offen, bis er weggeklickt
+    /// wurde — danach nie wieder.
+    var showGraphifyHint = false
+
+    /// Ob der OpenClaw-Bereich überhaupt da ist.
+    ///
+    /// Aus als Vorgabe, und das ist keine Vorsicht, sondern die Lage: OpenClaw
+    /// ist ein zweites Programm, das auf diesem Rechner laufen muss. Wer es
+    /// nicht hat, sah bisher trotzdem einen Abschnitt in der Leiste, der nie
+    /// etwas zeigt, und eine Verbindung, die im Hintergrund erfolglos wieder
+    /// und wieder versucht wurde.
+    ///
+    /// Über den Speicher gelegt, nicht als `didSet`: Beim Laden wird der
+    /// Wert gesetzt, und dabei darf weder etwas geschrieben noch etwas
+    /// geschlossen werden. Nur die Umschaltung durch den Nutzer hat Folgen.
+    var openClawEnabled: Bool {
+        get { storedOpenClawEnabled }
+        set {
+            guard newValue != storedOpenClawEnabled else { return }
+            storedOpenClawEnabled = newValue
+            openClaw.isSuspended = !newValue
+            persistSettings()
+            if !newValue { closeOpenClaw() }
+        }
+    }
+
+    private var storedOpenClawEnabled = false
+
+    /// Ob der Graphify-Hinweis schon einmal dastand.
+    private(set) var sawGraphifyHint = false
+
+    /// Sieht nach, ob Graphify da ist, und zeigt den Hinweis genau einmal —
+    /// und nur, wenn es fehlt. Wer es hat, braucht keine Einladung.
+    func checkGraphify() async {
+        await graphify.refresh()
+        guard !sawGraphifyHint, graphify.availability == .missing else { return }
+        showGraphifyHint = true
+    }
+
+    func dismissGraphifyHint() {
+        showGraphifyHint = false
+        guard !sawGraphifyHint else { return }
+        sawGraphifyHint = true
+        persistSettings()
+    }
+
+    /// Sorgt dafür, dass für diesen Ordner ein aktueller Graph liegt.
+    ///
+    /// Läuft im Hintergrund und meldet nichts: Gelingt es, merkt man es an
+    /// billigeren Zügen; gelingt es nicht, arbeitet Quarry wie zuvor. Ein
+    /// Dialog für etwas, das nur die Kosten senkt, wäre lauter als sein Nutzen.
+    func prepareGraph(for folder: URL?) {
+        guard let folder else { return }
+        Task { await graphify.ensureGraph(in: folder) }
+    }
+
+    /// Beim Abschalten bleibt nichts stehen: offene OpenClaw-Spalten gehen zu
+    /// und die Leitung wird gekappt. Ein Chat, dessen Bereich es nicht mehr
+    /// gibt, wäre sonst weiter zu sehen — und weiter zu bedienen.
+    private func closeOpenClaw() {
+        for chat in workspace.openChats {
+            if case .openClaw = chat { workspace.remove(chat) }
+        }
+        syncActiveChat()
+        Task { await openClaw.disconnect() }
+    }
     /// Welcher Bereich im Einstellungsfenster oben steht. Liegt ebenfalls
     /// hier, damit das Menü oben links gezielt einen aufschlagen kann — das
     /// Fenster gehört der Szene, nicht dem Menü.
     var settingsSection: SettingsSection = .models
-
-    private var runTask: Task<Void, Never>?
 
     init() {
         projects = Persistence.load([Project].self, from: Persistence.projectsFile) ?? []
@@ -98,6 +175,9 @@ final class AppState {
             ?? Persistence.Settings()
         selectedModelID = settings.selectedModelID ?? models.first?.id
         agentTeam = Set(settings.agentTeam ?? [])
+        storedOpenClawEnabled = settings.openClaw ?? false
+        openClaw.isSuspended = !storedOpenClawEnabled
+        sawGraphifyHint = settings.sawGraphifyHint ?? false
         // Einmalige Übernahme: Chats aus älteren Fassungen kennen weder
         // Berechtigung noch Agent-Modus — beide hingen bisher global hier in
         // den Settings. Sie erben die bislang geltenden Werte, danach gilt
@@ -127,15 +207,71 @@ final class AppState {
         models.first { $0.id == selectedModelID }
     }
 
-    /// Steht gerade eine OpenClaw-Sitzung im Fenster statt eines lokalen Chats?
-    /// Die Auswahl liegt beim Hub — hier wird sie nur abgefragt.
-    var showsOpenClaw: Bool { openClaw.selectedKey != nil }
+    /// Der fokussierte Chat; andere Spalten behalten ihren eigenen Zustand.
+    var showsOpenClaw: Bool {
+        if case .openClaw = workspace.activeChat { return true }
+        return false
+    }
 
-    /// Auswahl eines lokalen Chats. Geht über eine Methode, weil die beiden
-    /// Bereiche einander ausschließen: sichtbar ist immer nur einer.
+    /// Die Auswahl betrifft nur die aktive Spalte. Andere Chats bleiben offen.
     func selectLocal(_ id: UUID?) {
-        openClaw.closeSession()
-        selectedConversationID = id
+        workspace.select(id.map(ChatReference.local))
+        syncActiveChat()
+    }
+
+    func selectOpenClaw(_ key: String) {
+        workspace.select(.openClaw(key))
+        syncActiveChat()
+    }
+
+    func deleteOpenClaw(_ key: String) async {
+        workspace.remove(.openClaw(key))
+        await openClaw.delete(key)
+        syncActiveChat()
+    }
+
+    func focusPane(_ id: UUID) {
+        guard workspace.activePaneID != id else { return }
+        workspace.focus(id)
+        syncActiveChat()
+    }
+
+    func closePane(_ id: UUID) {
+        workspace.close(id)
+        syncActiveChat()
+    }
+
+    func openBeside(_ chat: ChatReference, paneID: UUID) -> Bool {
+        guard containsChat(chat), workspace.panes.contains(where: { $0.id == paneID }) else { return false }
+        workspace.openBeside(chat, paneID: paneID)
+        syncActiveChat()
+        return true
+    }
+
+    func containsChat(_ chat: ChatReference) -> Bool {
+        switch chat {
+        case .local(let id): return conversations.contains { $0.id == id }
+        case .openClaw(let key): return openClaw.sessions.contains { $0.key == key }
+        }
+    }
+
+    private func syncActiveChat() {
+        if case .openClaw(let key) = workspace.activeChat {
+            Task {
+                guard workspace.activeChat == .openClaw(key), openClaw.selectedKey != key else { return }
+                await openClaw.open(key)
+            }
+        } else if openClaw.selectedKey != nil {
+            openClaw.closeSession()
+        }
+    }
+
+    func localChat(_ id: UUID?) -> LocalChatSession {
+        guard let id else { return emptyChat }
+        if let chat = localChats[id] { return chat }
+        let chat = LocalChatSession(state: self, conversationID: id)
+        localChats[id] = chat
+        return chat
     }
 
     var currentConversation: Conversation? {
@@ -197,6 +333,9 @@ final class AppState {
         guard let idx = projects.firstIndex(where: { $0.id == projectID }) else { return }
         projects[idx].folderPath = url?.path
         persistProjects()
+        // Der Ordner ist der Auslöser, nicht das Projekt: Ein Projekt ohne
+        // Ordner hat nichts, worüber sich ein Graph legen liesse.
+        prepareGraph(for: url)
     }
 
     func toggleExpansion(_ projectID: UUID) {
@@ -208,11 +347,17 @@ final class AppState {
     /// Löscht das Projekt und alle Chats darin.
     func deleteProject(_ id: UUID) {
         let doomed = conversations.filter { $0.projectID == id }.map(\.id)
+        for conversationID in doomed {
+            localChats[conversationID]?.cancelRun()
+            workspace.remove(.local(conversationID))
+            localChats[conversationID] = nil
+        }
         conversations.removeAll { $0.projectID == id }
         projects.removeAll { $0.id == id }
-        if let selected = selectedConversationID, doomed.contains(selected) {
+        if workspace.activeChat == nil {
             selectedConversationID = conversations.first?.id
         }
+        syncActiveChat()
         persistProjects()
         persistConversations()
     }
@@ -237,14 +382,21 @@ final class AppState {
             persistProjects()
         }
         persistConversations()
+        // Ein neuer Chat im selben Projekt baut nichts neu, er zieht nur nach —
+        // das kostet nichts und hält den Graphen auf dem Stand der Dateien.
+        prepareGraph(for: projects.first { $0.id == convo.projectID }?.folderURL)
         return convo
     }
 
     func deleteConversation(_ id: UUID) {
+        localChats[id]?.cancelRun()
+        workspace.remove(.local(id))
+        localChats[id] = nil
         conversations.removeAll { $0.id == id }
-        if selectedConversationID == id {
+        if workspace.activeChat == nil {
             selectedConversationID = conversations.first?.id
         }
+        syncActiveChat()
         persistConversations()
     }
 
@@ -306,6 +458,16 @@ final class AppState {
         else { return }
         conversations[idx].messages[last].duration = seconds
         conversations[idx].messages[last].tokens = tokens > 0 ? tokens : nil
+    }
+
+    /// Hält fest, wie groß der zuletzt verschickte Prompt war. Das ist der
+    /// Füllstand des Kontextfensters, den der Ring in der Leiste zeigt.
+    func stampPromptTokens(_ tokens: Int, in conversationID: UUID) {
+        guard tokens > 0,
+              let idx = conversations.firstIndex(where: { $0.id == conversationID }),
+              conversations[idx].promptTokens != tokens
+        else { return }
+        conversations[idx].promptTokens = tokens
     }
 
     /// Schliesst Werkzeugaufrufe, auf die nie ein Ergebnis folgte.
@@ -436,7 +598,10 @@ final class AppState {
 
     func deleteModel(_ id: UUID) {
         guard let profile = models.first(where: { $0.id == id }) else { return }
-        Keychain.delete(account: profile.keychainAccount)
+        if let failure = Keychain.delete(account: profile.keychainAccount) {
+            lastError = failure
+            return
+        }
         models.removeAll { $0.id == id }
         if selectedModelID == id { selectedModelID = models.first?.id }
         persistModels()
@@ -446,6 +611,17 @@ final class AppState {
     /// Stellt ein bestehendes Profil auf ein anderes Modell desselben
     /// Endpunkts um. Der Schlüssel bleibt, wo er ist — er hängt am Profil,
     /// nicht am Modell, und für den Anbieter ändert sich nichts.
+    /// Setzt die Fenstergröße eines Modells. `nil` gibt es der Annahme zurück.
+    func setContextTokens(_ tokens: Int?, for id: UUID) {
+        guard let index = models.firstIndex(where: { $0.id == id }),
+              models[index].contextTokens != tokens
+        else { return }
+        models[index].contextTokens = tokens.map {
+            min(ModelProfile.contextRange.upperBound, max(ModelProfile.contextRange.lowerBound, $0))
+        }
+        persistModels()
+    }
+
     func retarget(_ id: UUID, to modelID: String, displayName: String?) {
         guard let index = models.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -471,10 +647,14 @@ final class AppState {
     /// der Anbieter will gar keinen — lokale Server etwa weisen einen
     /// mitgeschickten leeren Bearer teils sogar zurück.
     func resolvedKey(for profile: ModelProfile) -> String? {
-        let stored = apiKey(for: profile)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !stored.isEmpty { return stored }
-        return (profile.provider?.needsKey ?? true) ? nil : ""
+        modelKey(for: profile).value
+    }
+
+    func modelKey(for profile: ModelProfile) -> Keychain.Lookup {
+        // Editing a remote profile into a keyless local endpoint must never
+        // send its previous provider's saved credential to that endpoint.
+        if profile.provider?.needsKey == false { return .found("") }
+        return Keychain.lookup(account: profile.keychainAccount)
     }
 
     // MARK: - Mannschaft
@@ -498,16 +678,11 @@ final class AppState {
     // MARK: - Laufsteuerung
 
     func setRunTask(_ task: Task<Void, Never>?) {
-        runTask = task
+        localChat(selectedConversationID).setRunTask(task)
     }
 
     func cancelRun() {
-        runTask?.cancel()
-        runTask = nil
-        isRunning = false
-        runStartedAt = nil
-        // Wartende Freigaben müssen aufgelöst werden, sonst hängen die Schleifen.
-        denyAllApprovals()
+        localChat(selectedConversationID).cancelRun()
     }
 
     // MARK: - Freigaben
@@ -527,6 +702,12 @@ final class AppState {
     func denyAllApprovals() {
         let waiting = approvalQueue
         approvalQueue = []
+        for request in waiting { request.decide(false) }
+    }
+
+    func denyApprovals(for conversationID: UUID) {
+        let waiting = approvalQueue.filter { $0.conversationID == conversationID }
+        approvalQueue.removeAll { $0.conversationID == conversationID }
         for request in waiting { request.decide(false) }
     }
 
@@ -550,7 +731,9 @@ final class AppState {
                 selectedModelID: selectedModelID,
                 permissionLevel: permissionLevel,
                 agentMode: agentModeEnabled,
-                agentTeam: Array(agentTeam)),
+                agentTeam: Array(agentTeam),
+                openClaw: openClawEnabled,
+                sawGraphifyHint: sawGraphifyHint),
             to: Persistence.settingsFile)
     }
 }

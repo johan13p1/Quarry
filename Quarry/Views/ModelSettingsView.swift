@@ -8,6 +8,7 @@ enum SettingsSection: Hashable, CaseIterable, Identifiable {
     case models
     case plugins
     case openClaw
+    case appearance
 
     var id: Self { self }
 
@@ -16,46 +17,60 @@ enum SettingsSection: Hashable, CaseIterable, Identifiable {
         case .models: return "Models"
         case .plugins: return "Plugins"
         case .openClaw: return "OpenClaw"
+        case .appearance: return "Look"
         }
     }
 }
 
-/// Einstellungsfenster (⌘,) mit den Bereichen Modelle, Plugins und OpenClaw.
+/// Die Einstellungen: Modelle, Plugins, OpenClaw und das Aussehen.
 ///
-/// Farbe, hell/dunkel und Bewegung stehen bewusst *nicht* hier, sondern nur im
-/// Menü oben links. Sie standen an beiden Stellen, und zwei Orte für dieselbe
-/// Einstellung sind einer zu viel — hier bleibt, was ohne Platz und Erklärung
-/// nicht auskommt.
+/// Alles an einer Stelle, und die liegt im Fenster. Farbe und hell/dunkel
+/// standen früher in einem Klappmenü am Zahnrad, der Rest in einem eigenen
+/// Fenster über ⌘, — zwei Orte, an denen „Einstellungen“ stand, und keiner
+/// davon vollständig. Wer etwas sucht, soll nicht erst raten müssen, in
+/// welchem der beiden es liegt.
 struct ModelSettingsView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
+    @State private var editingModel: ModelProfile?
 
     var body: some View {
         @Bindable var state = state
 
         return VStack(spacing: 0) {
-            QuarrySegmented(
-                options: SettingsSection.allCases.map { ($0, $0.label) },
-                selection: $state.settingsSection)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
+            HStack(spacing: 10) {
+                QuarrySegmented(
+                    options: SettingsSection.allCases.map { ($0, $0.label) },
+                    selection: $state.settingsSection)
+                // Als Blatt braucht es einen sichtbaren Weg hinaus. Escape tut
+                // es auch, aber nur, wer es schon weiss, probiert es.
+                IconButton(glyph: .close, size: 12, help: "Close settings") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
 
             Group {
                 switch state.settingsSection {
                 case .models: modelSection
                 case .plugins: PluginSettingsView()
                 case .openClaw: OpenClawSettingsView()
+                case .appearance: AppearanceSettingsView()
                 }
             }
             .transition(.opacity)
         }
-        .frame(width: 520, height: 420)
+        .frame(width: 560, height: 430)
         .background(Theme.surface)
         .quarryScheme()
         .animation(Theme.fade, value: state.settingsSection)
         .sheet(isPresented: $showAdd) {
             AddModelSheet()
+        }
+        .sheet(item: $editingModel) { model in
+            AddModelSheet(model: model)
         }
     }
 
@@ -77,7 +92,7 @@ struct ModelSettingsView: View {
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(state.models) { model in
-                            ModelRow(model: model)
+                            ModelRow(model: model) { editingModel = model }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -95,6 +110,7 @@ struct ModelSettingsView: View {
 private struct ModelRow: View {
     @Environment(AppState.self) private var state
     let model: ModelProfile
+    var edit: () -> Void
     @State private var hovering = false
 
     @State private var catalog: [CatalogModel] = []
@@ -104,6 +120,7 @@ private struct ModelRow: View {
     private var active: Bool { model.id == state.selectedModelID }
 
     var body: some View {
+        let credential = state.modelKey(for: model)
         HStack(spacing: 10) {
             QuarryIcon(glyph: .model, size: 15)
                 .foregroundStyle(active ? Theme.accent : Theme.textTertiary)
@@ -121,7 +138,15 @@ private struct ModelRow: View {
             }
             Spacer(minLength: 8)
 
-            if state.resolvedKey(for: model) == nil {
+            if let error = credential.failure {
+                HStack(spacing: 5) {
+                    QuarryIcon(glyph: .warning, size: 11)
+                    Text(error.requiresRestart ? "Restart needed" : "Keychain blocked")
+                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.warning)
+                .help(error.errorDescription ?? "Keychain access failed")
+            } else if credential.value == nil {
                 HStack(spacing: 5) {
                     QuarryIcon(glyph: .warning, size: 11)
                     Text("No key")
@@ -137,12 +162,21 @@ private struct ModelRow: View {
                     .background(Theme.accentSoft, in: Capsule())
             }
 
+            // Ein selbst gesetztes Fenster bleibt stehen, eine Annahme
+            // verblasst — sie ist eine Angabe, keine Entscheidung.
+            ContextWindowMenu(model: model)
+                .opacity(hovering || !model.isContextAssumed ? 1 : 0.45)
+
             // Wo der Anbieter keine Liste führt, gäbe der Knopf nur eine
             // Fehlermeldung her — dann bleibt er weg.
             if model.provider?.listsModels ?? true {
                 switcher
                     .opacity(hovering || !catalog.isEmpty ? 1 : 0.35)
             }
+
+            IconButton(glyph: .pencil, size: 13, help: "Edit model", action: edit)
+                .opacity(hovering ? 1 : 0.65)
+                .accessibilityLabel("Edit \(model.label)")
 
             IconButton(glyph: .trash, size: 13, help: "Remove model and key") {
                 state.deleteModel(model.id)
@@ -237,8 +271,9 @@ private struct ModelRow: View {
     }
 
     private func load() async {
-        guard let key = state.resolvedKey(for: model) else {
-            failure = "No API key stored for this model."
+        let credential = state.modelKey(for: model)
+        guard let key = credential.value else {
+            failure = credential.failure?.errorDescription ?? "No API key stored for this model."
             return
         }
         isFetching = true
@@ -252,6 +287,138 @@ private struct ModelRow: View {
             catalog = []
             failure = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Fenstergröße
+
+/// Wie groß das Kontextfenster dieses Modells ist — und, falls die Annahme
+/// danebenliegt, wie groß es sein soll.
+///
+/// Die Größe steht am Modell und nicht in einer allgemeinen Einstellung: Sie
+/// ist eine Eigenschaft des Modells, und wer zwei benutzt, hat zwei
+/// verschiedene. Der Wert steht als Zahl in der Zeile, damit man ihn sieht,
+/// ohne ihn zu suchen.
+private struct ContextWindowMenu: View {
+    @Environment(AppState.self) private var state
+    let model: ModelProfile
+
+    /// Position des Griffs, solange gezogen wird. Erst beim Loslassen wird
+    /// geschrieben — sonst landet jede Zwischenposition auf der Platte.
+    @State private var draft: Double?
+
+    private var shownTokens: Int {
+        draft.map(Self.tokens(at:)) ?? model.effectiveContextTokens
+    }
+
+    var body: some View {
+        QuarryMenu(width: 274, edge: .top) {
+            Text(Tokens.short(model.effectiveContextTokens))
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(model.isContextAssumed ? Theme.textSecondary : Theme.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    model.isContextAssumed ? Theme.raised : Theme.accentSoft,
+                    in: Capsule())
+                .overlay(
+                    Capsule().stroke(
+                        model.isContextAssumed ? Theme.hairline : Theme.accent.opacity(0.3),
+                        lineWidth: 1))
+                .contentShape(Capsule())
+                .help("Context window — click to set it yourself")
+        } content: {
+            panel
+        }
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Context window")
+                    .font(.system(size: 12))
+                Spacer(minLength: 8)
+                Text(Tokens.short(shownTokens))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+                    .contentTransition(.numericText())
+            }
+
+            QuarrySlider(
+                value: Binding(
+                    get: { draft ?? Self.fraction(for: model.effectiveContextTokens) },
+                    set: { draft = $0 }),
+                onCommit: {
+                    if let draft {
+                        state.setContextTokens(Self.tokens(at: draft), for: model.id)
+                    }
+                    draft = nil
+                })
+
+            HStack(spacing: 0) {
+                Text(Tokens.short(ModelProfile.contextRange.lowerBound))
+                Spacer(minLength: 0)
+                Text(Tokens.short(ModelProfile.contextRange.upperBound))
+            }
+            .font(.system(size: 9.5).monospacedDigit())
+            .foregroundStyle(Theme.textTertiary)
+
+            Text(note)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !model.isContextAssumed {
+                // Wie im Fuß der Einstellungen: Der Knopf hängt links, statt
+                // sich über die ganze Breite zu ziehen.
+                HStack(spacing: 0) {
+                    Button("Back to the assumption (\(Tokens.short(model.assumedContextTokens)))") {
+                        state.setContextTokens(nil, for: model.id)
+                        draft = nil
+                    }
+                    .quarryButton(.quiet)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, -13)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 7)
+    }
+
+    private var note: String {
+        model.isContextAssumed
+            ? "Assumed from the model name — no provider reports this. Drag to set the real size."
+            : "Set by you. The ring next to the composer fills against this number."
+    }
+
+    // MARK: Regler und Zahl
+
+    private static var bounds: (low: Double, high: Double) {
+        (log(Double(ModelProfile.contextRange.lowerBound)),
+         log(Double(ModelProfile.contextRange.upperBound)))
+    }
+
+    private static func fraction(for tokens: Int) -> Double {
+        let (low, high) = bounds
+        let clamped = min(
+            ModelProfile.contextRange.upperBound,
+            max(ModelProfile.contextRange.lowerBound, tokens))
+        return (log(Double(clamped)) - low) / (high - low)
+    }
+
+    /// Logarithmisch, nicht linear: Zwischen 8k und 200k liegen die gängigen
+    /// Modelle dicht beieinander, zwischen zwei und sechs Millionen kaum eines.
+    /// Linear verteilt läge alles Übliche im ersten Zwanzigstel der Schiene.
+    private static func tokens(at fraction: Double) -> Int {
+        let (low, high) = bounds
+        let raw = exp(low + min(1, max(0, fraction)) * (high - low))
+        // Auf runde Schritte einrasten — sonst steht dort 4.283.117.
+        let step: Double = raw < 200_000 ? 1_000 : (raw < 1_000_000 ? 10_000 : 100_000)
+        return min(
+            ModelProfile.contextRange.upperBound,
+            max(ModelProfile.contextRange.lowerBound, Int((raw / step).rounded() * step)))
     }
 }
 

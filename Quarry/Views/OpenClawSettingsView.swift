@@ -25,14 +25,53 @@ struct OpenClawSettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    statusCard
-                    manualCard
+                    switchCard
+
+                    // Alles Weitere hängt am Schalter darüber. Stehen bleibt
+                    // es trotzdem: Wer nachsieht, ob sich das Einschalten
+                    // lohnt, will sehen, was ihn dann erwartet.
+                    Group {
+                        statusCard
+                        manualCard
+                    }
+                    .opacity(state.openClawEnabled ? 1 : 0.4)
+                    .disabled(!state.openClawEnabled)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
             }
         }
+        .animation(Theme.fade, value: state.openClawEnabled)
         .onAppear(perform: fillFields)
+    }
+
+    // MARK: - An oder aus
+
+    /// Der Schalter für den ganzen Bereich.
+    ///
+    /// Er steht über allem anderen, weil alles andere an ihm hängt: der
+    /// Abschnitt in der Leiste, die Sitzungen, der Block in der
+    /// Nutzungsübersicht und die Leitung, die sonst im Hintergrund immer
+    /// wieder versucht wird.
+    private var switchCard: some View {
+        QuarryCard {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Show OpenClaw")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("Off by default — OpenClaw is a second program that has to be "
+                         + "running on this Mac. Without it there is nothing here to show, "
+                         + "and nothing to connect to.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                QuarrySwitch(isOn: Binding(
+                    get: { state.openClawEnabled },
+                    set: { state.openClawEnabled = $0 }))
+            }
+        }
     }
 
     // MARK: - Zustand

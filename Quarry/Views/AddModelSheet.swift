@@ -3,6 +3,7 @@ import SwiftUI
 struct AddModelSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
+    private let model: ModelProfile?
 
     /// Wo der Schlüssel gilt. Setzt Endpunkt und API-Sprache; beides bleibt
     /// darunter sichtbar und änderbar.
@@ -19,11 +20,23 @@ struct AddModelSheet: View {
     @State private var catalog: [CatalogModel] = []
     @State private var isFetching = false
     @State private var fetchFailure: String?
+    @State private var hasStoredKey = false
+    @State private var keyAccessError: String?
+
+    init(model: ModelProfile? = nil) {
+        self.model = model
+        let initialProvider = model?.provider ?? (model == nil ? .anthropic : .customOpenAI)
+        _provider = State(initialValue: initialProvider)
+        _modelID = State(initialValue: model?.name ?? "")
+        _displayName = State(initialValue: model?.displayName ?? "")
+        _flavor = State(initialValue: model?.flavor ?? initialProvider.flavor)
+        _baseURL = State(initialValue: model?.resolvedBaseURL ?? initialProvider.baseURL)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                SheetTitle(glyph: .model, text: "Add Model")
+                SheetTitle(glyph: .model, text: model == nil ? "Add Model" : "Edit Model")
                 Spacer()
                 if provider.listsModels { catalogMenu }
             }
@@ -67,7 +80,7 @@ struct AddModelSheet: View {
 
             field("API key", hint: keyHint, trailing: { keysLink }) {
                 QuarrySecureField(
-                    placeholder: provider.needsKey ? provider.keyPlaceholder : "not needed",
+                    placeholder: keyPlaceholder,
                     text: $apiKey)
                     .disabled(!provider.needsKey)
                     .opacity(provider.needsKey ? 1 : 0.5)
@@ -89,7 +102,7 @@ struct AddModelSheet: View {
                 Button("Cancel") { dismiss() }
                     .quarryButton(.quiet)
                     .keyboardShortcut(.cancelAction)
-                Button("Add", action: commit)
+                Button(model == nil ? "Add" : "Save", action: commit)
                     .quarryButton(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isValid)
@@ -101,10 +114,18 @@ struct AddModelSheet: View {
         .animation(Theme.fade, value: provider)
         // Ein anderer Anbieter oder Endpunkt heisst: andere Modelle. Die alte
         // Liste stehenzulassen wäre schlimmer als keine.
-        .onChange(of: flavor) { _, _ in catalog = []; fetchFailure = nil }
-        .onChange(of: baseURL) { _, _ in catalog = []; fetchFailure = nil }
+        .onChange(of: flavor) { _, _ in catalog = []; fetchFailure = nil; failure = nil }
+        .onChange(of: baseURL) { _, _ in catalog = []; fetchFailure = nil; failure = nil }
+        .onChange(of: apiKey) { _, _ in catalog = []; fetchFailure = nil; failure = nil }
         .animation(Theme.snap, value: failure)
-        .onAppear { idFocused = true }
+        .onAppear {
+            idFocused = true
+            if let model {
+                let credential = state.modelKey(for: model)
+                hasStoredKey = credential.value?.isEmpty == false
+                keyAccessError = credential.failure?.errorDescription
+            }
+        }
     }
 
     // MARK: - Anbieterwahl
@@ -274,7 +295,17 @@ struct AddModelSheet: View {
     }
 
     private var canFetch: Bool {
-        !trimmedKey.isEmpty || !provider.needsKey
+        !trimmedKey.isEmpty || !provider.needsKey || (canKeepStoredKey && (hasStoredKey || keyAccessError != nil))
+    }
+
+    private var canKeepStoredKey: Bool {
+        model?.canReuseKey(at: effectiveBaseURL) ?? false
+    }
+
+    private var keyPlaceholder: String {
+        guard provider.needsKey else { return "not needed" }
+        if canKeepStoredKey, keyAccessError != nil { return "stored key currently unavailable" }
+        return canKeepStoredKey && hasStoredKey ? "unchanged — leave empty to keep" : provider.keyPlaceholder
     }
 
     private func adopt(_ model: CatalogModel) {
@@ -295,17 +326,40 @@ struct AddModelSheet: View {
         fetchFailure = nil
         defer { isFetching = false }
 
+        let endpoint = effectiveBaseURL
+        let requestedFlavor = flavor
+        let requestedKey = apiKey
+        let key: String
+        if !provider.needsKey {
+            key = ""
+        } else if !trimmedKey.isEmpty {
+            key = trimmedKey
+        } else if let model, canKeepStoredKey {
+            let credential = state.modelKey(for: model)
+            guard let stored = credential.value else {
+                fetchFailure = credential.failure?.errorDescription ?? "Enter the API key first."
+                return
+            }
+            key = stored
+        } else {
+            fetchFailure = "Enter the API key first."
+            return
+        }
+
         do {
-            catalog = try await ModelCatalog.fetch(
-                flavor: flavor,
-                baseURL: effectiveBaseURL,
-                apiKey: apiKey,
+            let fetched = try await ModelCatalog.fetch(
+                flavor: requestedFlavor,
+                baseURL: endpoint,
+                apiKey: key,
                 extraHeaders: provider.extraHeaders,
                 requiresKey: provider.needsKey)
+            guard endpoint == effectiveBaseURL, requestedFlavor == flavor, requestedKey == apiKey else { return }
+            catalog = fetched
             if catalog.isEmpty {
                 fetchFailure = "The endpoint returned no models."
             }
         } catch {
+            guard endpoint == effectiveBaseURL, requestedFlavor == flavor, requestedKey == apiKey else { return }
             catalog = []
             fetchFailure = error.localizedDescription
         }
@@ -349,8 +403,15 @@ struct AddModelSheet: View {
     }
 
     private var keyHint: String {
+        if canKeepStoredKey, let keyAccessError { return keyAccessError }
         guard provider.needsKey else {
             return "\(provider.name) runs without one — nothing leaves this Mac."
+        }
+        if canKeepStoredKey {
+            return "Leave empty to keep the stored key, or enter a replacement."
+        }
+        if model != nil {
+            return "The endpoint changed — enter the key for this server. The old key won't be forwarded."
         }
         guard let host = URL(string: effectiveBaseURL)?.host else {
             return "Stored in the keychain and sent only to the endpoint above."
@@ -379,17 +440,24 @@ struct AddModelSheet: View {
 
     private var isValid: Bool {
         !trimmedModelID.isEmpty
-            && (!trimmedKey.isEmpty || !provider.needsKey)
+            && (!trimmedKey.isEmpty || !provider.needsKey || canKeepStoredKey)
             && !effectiveBaseURL.isEmpty
     }
 
     private func commit() {
         // Fehler bleibt im Dialog stehen, statt hinter ihm im Banner zu landen.
-        guard state.addModel(
-            id: modelID, displayName: displayName, apiKey: apiKey,
-            flavor: flavor, baseURL: effectiveBaseURL, providerID: provider.id)
-        else {
-            failure = state.lastError ?? "Could not create the model."
+        let saved: Bool
+        if let model {
+            saved = state.updateModel(
+                model.id, modelID: modelID, displayName: displayName, apiKey: apiKey,
+                flavor: flavor, baseURL: effectiveBaseURL, providerID: provider.id)
+        } else {
+            saved = state.addModel(
+                id: modelID, displayName: displayName, apiKey: apiKey,
+                flavor: flavor, baseURL: effectiveBaseURL, providerID: provider.id)
+        }
+        guard saved else {
+            failure = state.lastError ?? "Could not save the model."
             state.lastError = nil
             return
         }

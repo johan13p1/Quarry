@@ -72,6 +72,64 @@ struct QuarryCheck: View {
     }
 }
 
+// MARK: - Regler
+
+/// Ein stufenloser Regler im Stil der App.
+///
+/// `Slider` bringt seine eigene Farbe und seinen eigenen Griff mit — wie der
+/// System-Schalter, den `QuarrySwitch` ersetzt. Der Wert läuft von 0 bis 1;
+/// was er bedeutet, entscheidet die Ansicht, die ihn benutzt.
+struct QuarrySlider: View {
+    @Binding var value: Double
+    /// Wird beim Loslassen gerufen — Ziehen ändert die Anzeige, Loslassen
+    /// schreibt. Sonst landet jede Zwischenposition auf der Platte.
+    var onCommit: () -> Void = {}
+
+    @State private var dragging = false
+
+    private static let height: CGFloat = 20
+    private static let rail: CGFloat = 5
+    private static let knob: CGFloat = 14
+
+    private var clamped: Double { min(1, max(0, value)) }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let usable = max(1, geometry.size.width - Self.knob)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Theme.sunken)
+                    .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                    .frame(height: Self.rail)
+                Capsule()
+                    .fill(Theme.accent)
+                    .frame(width: Self.knob / 2 + usable * clamped, height: Self.rail)
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .frame(width: Self.knob, height: Self.knob)
+                    .scaleEffect(dragging ? 1.12 : 1)
+                    .offset(x: usable * clamped)
+            }
+            .frame(height: Self.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        dragging = true
+                        value = min(1, max(0, (drag.location.x - Self.knob / 2) / usable))
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        onCommit()
+                    })
+        }
+        .frame(height: Self.height)
+        .animation(Theme.fade, value: dragging)
+    }
+}
+
 // MARK: - Segmente
 
 /// Eigene Segmentwahl mit gleitender Markierung. Ersetzt `Picker(.segmented)`,

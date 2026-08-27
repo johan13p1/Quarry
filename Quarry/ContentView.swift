@@ -7,18 +7,15 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var state = state
-        let sidebarChromeWidth = sidebarVisible ? Theme.sidebarWidth + 1 : 0
-        let availableChatWidth = max(0, windowMetrics.contentSize.width - sidebarChromeWidth)
-        let readingWidth = Theme.readingWidth(
-            for: availableChatWidth,
-            isFullScreen: windowMetrics.isFullScreen)
 
         // Bewusst kein NavigationSplitView: der bringt seinen eigenen
         // Zieh-Trenner und sein eigenes Material mit. Beides wollen wir nicht —
         // die Leiste hat eine feste Breite und eine eigene Fläche.
         HStack(spacing: 0) {
             if sidebarVisible {
-                SidebarView(onCollapse: toggleSidebar)
+                SidebarView(
+                    isFullScreen: windowMetrics.isFullScreen,
+                    onCollapse: toggleSidebar)
                     .frame(width: Theme.sidebarWidth)
                     // Feste Breite heißt: beim Verkleinern des Fensters gibt
                     // der Chat nach, nicht die Leiste.
@@ -31,15 +28,8 @@ struct ContentView: View {
             }
             // Der Chat füllt die ganze Höhe. Nur wenn die Leiste zu ist, liegt
             // ihr Umschalter darüber — sonst hätte er keinen Platz mehr.
-            // Welcher Chat, entscheidet die Auswahl in der Leiste: der lokale
-            // Agent oder eine Sitzung des Gateways.
-            Group {
-                if state.showsOpenClaw {
-                    OpenClawChatView(readingWidth: readingWidth)
-                } else {
-                    ChatView(readingWidth: readingWidth)
-                }
-            }
+            // Jede Spalte zeigt ihren eigenen lokalen oder OpenClaw-Chat.
+            ChatWorkspaceView(isFullScreen: windowMetrics.isFullScreen)
                 .frame(minWidth: 380, maxWidth: .infinity)
                 .overlay(alignment: .topLeading) {
                     if !sidebarVisible {
@@ -50,7 +40,8 @@ struct ContentView: View {
                             UsageButton()
                             SettingsButton()
                         }
-                        .padding(.leading, Theme.trafficLightInset)
+                        .padding(.leading, Theme.titleBarLeadingInset(
+                            isFullScreen: windowMetrics.isFullScreen))
                         .frame(height: Theme.titleBarHeight)
                         .background(Theme.surface)
                     }
@@ -73,17 +64,31 @@ struct ContentView: View {
         .sheet(isPresented: $state.showAddModel) {
             AddModelSheet()
         }
+        .sheet(isPresented: $state.showSettings) {
+            ModelSettingsView()
+        }
+        .sheet(isPresented: $state.showGraphifyHint) {
+            GraphifyHintSheet()
+        }
         .unifiedWindowChrome(windowMetrics)
         .quarryScheme()
         // Plugin-Server hochfahren, sobald das Fenster steht.
         .task {
             await state.mcp.connectEnabled()
         }
-        // Und die Leitung zu OpenClaw aufnehmen, falls hier eines läuft.
-        // Schlägt es fehl, bleibt es beim Vermerk in der Leiste — ein Dialog
-        // beim Start wäre für etwas Optionales zu laut.
+        // Und einmal nachsehen, ob es hier einen Codegraphen geben kann.
         .task {
-            guard state.openClaw.isConfigured else { return }
+            await state.checkGraphify()
+        }
+        // Und die Leitung zu OpenClaw aufnehmen, falls der Bereich an ist und
+        // hier ein Gateway läuft. Schlägt es fehl, bleibt es beim Vermerk in
+        // der Leiste — ein Dialog beim Start wäre für etwas Optionales zu laut.
+        //
+        // Am Schalter aufgehängt, nicht nur am Erscheinen: So verbindet das
+        // Einschalten in den Einstellungen sofort, ohne dass die Ansicht dafür
+        // einen eigenen Weg braucht.
+        .task(id: state.openClawEnabled) {
+            guard state.openClawEnabled, state.openClaw.isConfigured else { return }
             await state.openClaw.connectWithRetry()
         }
     }

@@ -1,5 +1,40 @@
 import SwiftUI
 
+// MARK: - Bausteine
+
+/// Ein Abschnitt eines Kontextbalkens.
+struct ContextSlice: Identifiable {
+    var id: String
+    var label: String
+    var tokens: Int
+    var color: Color
+}
+
+/// Der Füllstand eines Kontextfensters als Ring.
+///
+/// Beide Chatarten zeigen denselben Ring an derselben Stelle in der Leiste.
+/// Zweimal gezeichnet hiesse: zweimal gepflegt, und beim ersten Nachbessern
+/// sehen sie verschieden aus.
+struct ContextRing: View {
+    var fraction: Double
+    var tint: Color
+    var size: CGFloat = 13
+    var lineWidth: CGFloat = 2.5
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Theme.sunken, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0, min(1, fraction)))
+                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+        .animation(Theme.glide, value: fraction)
+    }
+}
+
 // MARK: - Die Zahlen
 
 /// Was hinter der Kontextanzeige steht — an einer Stelle gerechnet, damit
@@ -15,16 +50,13 @@ import SwiftUI
 /// Der Ring zeigt deshalb den Füllstand des Fensters. Der Verbrauch ist eine
 /// andere Zahl und steht daneben, statt sich mit ihm zu vermischen.
 struct ContextReading {
-    var hub: OpenClawHub
+    var hub: OpenClawChatSession
     var session: OpenClawSession?
 
-    /// Ein Abschnitt des Balkens.
-    struct Slice: Identifiable {
-        var id: String
-        var label: String
-        var tokens: Int
-        var color: Color
-    }
+    /// Bisheriger Name. Der Abschnitt steht jetzt für sich, weil ihn beide
+    /// Chatarten füllen — hier bleibt er unter dem Namen erreichbar, unter
+    /// dem er schon gelesen wurde.
+    typealias Slice = ContextSlice
 
     private var usage: OpenClawContextUsage { hub.contextUsage }
 
@@ -154,7 +186,7 @@ struct ContextPopover: View {
     @Environment(AppState.self) private var state
     @State private var showsBreakdown = false
 
-    private var hub: OpenClawHub { state.openClaw }
+    @Environment(OpenClawChatSession.self) private var hub
 
     private var reading: ContextReading {
         ContextReading(
@@ -310,7 +342,7 @@ struct ContextPopover: View {
     }
 
     /// Welche Farbe wofür steht — sonst ist der Balken nur Dekoration.
-    private func legend(_ slices: [ContextReading.Slice], free: Int?) -> some View {
+    private func legend(_ slices: [ContextSlice], free: Int?) -> some View {
         HStack(spacing: 9) {
             ForEach(slices) { slice in
                 HStack(spacing: 4) {
@@ -352,7 +384,7 @@ struct ContextPopover: View {
 /// dem Zwischenspeicher fast immer winzig. Damit die Summe trotzdem nie über
 /// die Schiene hinausläuft, werden die Breiten danach gemeinsam gestaucht.
 struct SegmentedBar: View {
-    var slices: [ContextReading.Slice]
+    var slices: [ContextSlice]
     var total: Int
     var height: CGFloat = 6
 

@@ -130,7 +130,7 @@ struct OpenClawSidebarSection: View {
             if hub.status.isOnline {
                 Button {
                     let key = hub.newSession()
-                    Task { await hub.open(key) }
+                    state.selectOpenClaw(key)
                 } label: {
                     QuarryIcon(glyph: .plus, size: 10, weight: 1.8)
                         .foregroundStyle(Theme.textTertiary)
@@ -161,7 +161,11 @@ struct OpenClawSidebarSection: View {
         // Hierher gezogen heißt: raus aus jedem Projekt. Die Überschrift ist
         // dafür die einzige Stelle, die immer da ist — eine leere Liste unter
         // den Projekten hätte keine Fläche zum Treffen.
-        .dropDestination(for: String.self) { keys, _ in
+        .dropDestination(for: ChatReference.self) { chats, _ in
+            let keys = chats.compactMap { chat -> String? in
+                guard case .openClaw(let key) = chat, state.containsChat(chat) else { return nil }
+                return key
+            }
             for key in keys { hub.moveSession(key, to: nil) }
             return !keys.isEmpty
         } isTargeted: { looseTargeted = $0 }
@@ -228,7 +232,11 @@ struct OpenClawSidebarSection: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(dropTarget == project.id ? Theme.accentSoft : .clear))
         // Ein Chat, der über dem Block hängt, gehört danach hier hinein.
-        .dropDestination(for: String.self) { keys, _ in
+        .dropDestination(for: ChatReference.self) { chats, _ in
+            let keys = chats.compactMap { chat -> String? in
+                guard case .openClaw(let key) = chat, state.containsChat(chat) else { return nil }
+                return key
+            }
             for key in keys { hub.moveSession(key, to: project.id) }
             return !keys.isEmpty
         } isTargeted: { targeted in
@@ -258,7 +266,7 @@ struct OpenClawSidebarSection: View {
             Button {
                 let key = hub.newSession()
                 hub.moveSession(key, to: project.id)
-                Task { await hub.open(key) }
+                state.selectOpenClaw(key)
             } label: {
                 QuarryIcon(glyph: .plus, size: 10, weight: 1.8)
                     .foregroundStyle(Theme.textTertiary)
@@ -354,7 +362,7 @@ private struct OpenClawRow: View {
     @State private var hovering = false
 
     private var hub: OpenClawHub { state.openClaw }
-    private var selected: Bool { session.key == hub.selectedKey }
+    private var selected: Bool { state.workspace.activeChat == .openClaw(session.key) }
 
     var body: some View {
         HStack(spacing: 9) {
@@ -381,12 +389,11 @@ private struct OpenClawRow: View {
         .animation(Theme.fade, value: hovering)
         .animation(Theme.glide, value: selected)
         .onTapGesture {
-            state.selectedConversationID = nil
-            Task { await hub.open(session.key) }
+            state.selectOpenClaw(session.key)
         }
         // Der Sitzungsschlüssel ist die Fracht: er identifiziert den Chat
         // eindeutig und die Ablegestelle braucht nichts weiter.
-        .draggable(session.key) {
+        .draggable(ChatReference.openClaw(session.key)) {
             HStack(spacing: 7) {
                 QuarryIcon(glyph: .file, size: 11)
                 Text(session.displayName).font(.system(size: 12)).lineLimit(1)
@@ -410,7 +417,7 @@ private struct OpenClawRow: View {
             }
             Divider()
             Button("Delete Chat", role: .destructive) {
-                Task { await hub.delete(session.key) }
+                Task { await state.deleteOpenClaw(session.key) }
             }
         }
         .help(helpText)
