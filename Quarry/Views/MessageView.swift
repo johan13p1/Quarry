@@ -13,7 +13,8 @@ struct TranscriptItemView: View {
             UserBlock(text: text, attachments: attachments)
                 .hoverActions(
                     text: text.isEmpty ? attachments.map(\.fileName).joined(separator: ", ") : text,
-                    id: "u-\(id.uuidString)")
+                    id: "u-\(id.uuidString)",
+                    alignment: .bottomTrailing)
         case .assistantText(let id, let text):
             MarkdownText(text: text)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -40,7 +41,10 @@ struct UserBlock: View {
                 if !text.isEmpty {
                     Text(text)
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        // Kurze Nachrichten behalten ihre natürliche Breite;
+                        // lange dürfen bis an den verfügbaren Rand wachsen
+                        // und dort ganz normal umbrechen.
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if !attachments.isEmpty {
@@ -530,6 +534,7 @@ struct MarkdownText: View {
 private struct HoverActions: ViewModifier {
     let text: String
     let id: String
+    let alignment: Alignment
 
     @State private var hovering = false
     @State private var copied = false
@@ -549,7 +554,11 @@ private struct HoverActions: ViewModifier {
             // springt, sobald die Maus über eine Nachricht streift — und ein
             // Overlay ohne eigenen Platz läge auf der letzten Textzeile.
             .padding(.bottom, Self.barHeight)
-            .overlay(alignment: .bottomLeading) { bar }
+            .overlay(alignment: alignment) { bar }
+            // Auch der freie Streifen zwischen Nachricht und Leiste hält den
+            // Hover. Sonst verschwindet die Leiste genau auf dem Weg zum
+            // Knopf, weil transparente Layoutfläche kein Trefferziel ist.
+            .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .animation(Theme.fade, value: showing)
             .animation(Theme.snap, value: copied)
@@ -598,7 +607,11 @@ private struct HoverActions: ViewModifier {
 extension View {
     /// Kopieren und Vorlesen beim Überfahren. `id` unterscheidet die Nachricht
     /// von allen anderen — daran erkennt der Sprecher, welche gerade läuft.
-    func hoverActions(text: String, id: String) -> some View {
-        modifier(HoverActions(text: text, id: id))
+    func hoverActions(
+        text: String,
+        id: String,
+        alignment: Alignment = .bottomLeading
+    ) -> some View {
+        modifier(HoverActions(text: text, id: id, alignment: alignment))
     }
 }

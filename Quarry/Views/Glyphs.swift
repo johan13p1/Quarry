@@ -38,6 +38,8 @@ enum Glyph {
     case speaker
     case dot
     case globe
+    case outpost
+    case ollama
 }
 
 /// Zeichnet eine Glyphe. Die Strichstärke skaliert mit der Größe, damit ein
@@ -49,6 +51,18 @@ struct QuarryIcon: View {
     var weight: CGFloat = 1.5
 
     var body: some View {
+        // Eines kommt nicht aus dem eigenen Satz: das Lama ist Ollamas Marke,
+        // und eine Marke zeichnet man nicht nach — sie soll wiedererkennbar
+        // sein, nicht hausgemacht. Als Vorlagenbild nimmt sie trotzdem den
+        // Ton der Umgebung an wie jedes gezeichnete Zeichen daneben.
+        if glyph == .ollama {
+            OllamaMark(size: size)
+        } else {
+            strokes
+        }
+    }
+
+    private var strokes: some View {
         ZStack {
             GlyphStroke(glyph: glyph)
                 .stroke(
@@ -60,6 +74,25 @@ struct QuarryIcon: View {
                 .fill()
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// Ollamas Lama, wie es aus deren eigenem Zeichen kommt.
+///
+/// Liegt als Vorlagenbild im Katalog: die Zeichnung gehört ihnen, die Farbe
+/// der Umgebung. Hochkant wie das Original — in einem quadratischen Rahmen
+/// bleibt es damit auf gleicher Höhe wie die übrigen Zeichen.
+struct OllamaMark: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        Image("OllamaLogo")
+            .resizable()
+            .renderingMode(.template)
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -347,7 +380,20 @@ private struct GlyphStroke: Shape {
             path.move(to: point(0.50, 0.10))
             path.addQuadCurve(to: point(0.50, 0.90), control: point(0.82, 0.50))
 
-        case .dot:
+        case .outpost:
+            // Ein kleiner Funkposten: der gefüllte Kopf ist das Quarry-Zeichen,
+            // die Bögen und der Standfuß machen daraus einen entfernten Ort.
+            path.move(to: point(0.28, 0.16))
+            path.addQuadCurve(to: point(0.28, 0.48), control: point(0.10, 0.32))
+            path.move(to: point(0.72, 0.16))
+            path.addQuadCurve(to: point(0.72, 0.48), control: point(0.90, 0.32))
+            line([(0.50, 0.46), (0.33, 0.84)])
+            line([(0.50, 0.46), (0.67, 0.84)])
+            line([(0.24, 0.84), (0.76, 0.84)])
+
+        case .dot, .ollama:
+            // Beide zeichnen keinen Strich: der Punkt ist reine Fläche, das
+            // Lama kommt als Bild.
             break
         }
         return path
@@ -376,6 +422,12 @@ private struct GlyphFill: Shape {
                 width: w * 0.12, height: h * 0.12))
         case .dot:
             path.addEllipse(in: rect.insetBy(dx: w * 0.34, dy: h * 0.34))
+        case .outpost:
+            path.move(to: CGPoint(x: rect.minX + w * 0.50, y: rect.minY + h * 0.10))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.29))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.50, y: rect.minY + h * 0.48))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.35, y: rect.minY + h * 0.29))
+            path.closeSubpath()
         default:
             break
         }
@@ -388,7 +440,7 @@ private struct GlyphFill: Shape {
         .sidebar, .chart, .gear, .droplet, .terminal, .file, .pencil, .eye, .hand, .bolt,
         .agents, .plugin, .clock, .mic, .waveform, .send, .stop, .plus, .bag,
         .chevron, .spark, .trash, .folder, .star, .check, .warning, .close,
-        .model, .copy, .speaker, .dot,
+        .model, .copy, .speaker, .dot, .globe, .outpost, .ollama,
     ]
     return LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 9), spacing: 16) {
         ForEach(Array(all.enumerated()), id: \.offset) { _, glyph in

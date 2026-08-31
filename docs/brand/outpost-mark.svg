@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="180" viewBox="0 0 480 180" role="img" aria-label="Quarry Outpost radio beacon">
+  <g fill="none" stroke="#D65C52" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M167 30C125 61 125 119 167 150" stroke-width="11" opacity=".46"/>
+    <path d="M313 30C355 61 355 119 313 150" stroke-width="11" opacity=".46"/>
+    <path d="M194 49C170 69 170 111 194 131" stroke-width="12" opacity=".82"/>
+    <path d="M286 49C310 69 310 111 286 131" stroke-width="12" opacity=".82"/>
+    <path d="M240 111L215 156M240 111L265 156M202 156H278" stroke-width="13"/>
+  </g>
+  <path d="M240 25L277 66L240 108L203 66Z" fill="#F34F45" stroke="#D65C52" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M240 46L258 66L240 87L222 66Z" fill="#FFE5E1"/>
+</svg>

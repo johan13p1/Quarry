@@ -25,9 +25,7 @@ struct AppearanceSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsHeader(
                 title: "Look",
-                subtitle: "One tone runs through the whole app — buttons, marks, steps and "
-                    + "the running indicators are all the same colour, just at different "
-                    + "depths.")
+                subtitle: "Colour, appearance and motion.")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {

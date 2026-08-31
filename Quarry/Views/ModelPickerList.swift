@@ -48,7 +48,8 @@ private struct ModelPickerRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            QuarryMenuRow(title: model.label, glyph: .model, selected: selected, action: select)
+            QuarryMenuRow(
+                title: model.label, glyph: model.glyph, selected: selected, action: select)
             VStack(spacing: 2) {
                 ForEach(0..<3) { _ in
                     HStack(spacing: 2) {
@@ -71,12 +72,7 @@ private struct ModelPickerRow: View {
             guard items.count == 1 else { return false }
             return state.moveModel(items[0].id, to: model.id)
         } isTargeted: { targeted = $0 }
-        .onDropSessionUpdated { session in
-            switch session.phase {
-            case .ended, .dataTransferCompleted, .exiting: targeted = false
-            default: break
-            }
-        }
+        .clearModelDropTargetAfterSession($targeted)
         .accessibilityAction(named: Text("Move up")) { move(by: -1) }
         .accessibilityAction(named: Text("Move down")) { move(by: 1) }
     }
@@ -85,5 +81,30 @@ private struct ModelPickerRow: View {
         guard let index = state.models.firstIndex(where: { $0.id == model.id }),
               state.models.indices.contains(index + offset) else { return }
         state.moveModel(model.id, to: state.models[index + offset].id)
+    }
+}
+
+@available(macOS 26.0, *)
+private struct ModelDropSessionModifier: ViewModifier {
+    @Binding var targeted: Bool
+
+    func body(content: Content) -> some View {
+        content.onDropSessionUpdated { session in
+            switch session.phase {
+            case .ended, .dataTransferCompleted, .exiting: targeted = false
+            default: break
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func clearModelDropTargetAfterSession(_ targeted: Binding<Bool>) -> some View {
+        if #available(macOS 26.0, *) {
+            modifier(ModelDropSessionModifier(targeted: targeted))
+        } else {
+            self
+        }
     }
 }

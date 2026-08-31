@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarry Outpost</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Der Zeichensatz. Gezeichnete Pfade in einem 16er-Quadrat, aus Quarrys
+     eigenem Satz übernommen — damit hier nichts nach Systemsymbolen aussieht. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <g id="g-model"><path d="M8 1.6 L13.6 4.8 L13.6 11.2 L8 14.4 L2.4 11.2 L2.4 4.8 Z"/></g>
+  <g id="g-check"><path d="M3.2 8.32 L6.72 11.84 L12.8 4.48"/></g>
+  <g id="g-warning"><path d="M8 2.24 L14.72 13.44 L1.28 13.44 Z"/><path d="M8 6.72 L8 9.6"/></g>
+  <g id="g-trash"><path d="M2.88 4.48 L13.12 4.48"/><path d="M6.4 4.48 L6.4 2.88 L9.6 2.88 L9.6 4.48"/><path d="M4.48 4.48 L5.28 13.76 L10.72 13.76 L11.52 4.48"/></g>
+  <g id="g-plus"><path d="M8 3.2 L8 12.8"/><path d="M3.2 8 L12.8 8"/></g>
+  <g id="g-spark"><path d="M8 0.96 Q9.28 6.72 15.04 8 Q9.28 9.28 8 15.04 Q6.72 9.28 0.96 8 Q6.72 6.72 8 0.96"/></g>
+  <g id="g-globe"><circle cx="8" cy="8" r="6.4"/><path d="M1.6 8 L14.4 8"/><path d="M8 1.6 Q2.88 8 8 14.4"/><path d="M8 1.6 Q13.12 8 8 14.4"/></g>
+  <g id="g-clock"><circle cx="8" cy="8" r="6.08"/><path d="M8 4.8 L8 8.32 L10.88 9.92"/></g>
+  <g id="g-bolt"><path d="M8.96 1.6 L4.8 8.32 L8 8.32 L7.04 14.4 L11.2 7.36 L8 7.36 Z"/></g>
+  <g id="g-close"><path d="M4.16 4.16 L11.84 11.84"/><path d="M11.84 4.16 L4.16 11.84"/></g>
+</defs></svg>
+
+<main class="page">
+
+  <header class="head">
+    <h1>Quarry Outpost</h1>
+    <p class="sub">This machine's Ollama, ready for Quarry on your Mac. Same
+      home network, one code, no key and no bill.</p>
+  </header>
+
+  <!-- Zustand -->
+  <section class="card" id="statusCard">
+    <div class="row-top">
+      <span class="dot" id="statusDot"></span>
+      <span class="strong" id="statusLabel">Looking …</span>
+      <span class="spacer"></span>
+      <button class="btn quiet" id="refreshBtn">Refresh</button>
+    </div>
+    <div class="hairline"></div>
+    <dl class="details">
+      <div><dt>Outpost</dt><dd id="dName">—</dd></div>
+      <div><dt>Address</dt><dd id="dAddress" class="mono">—</dd></div>
+      <div><dt>Models</dt><dd id="dModels">—</dd></div>
+      <div><dt>This machine</dt><dd id="dHardware">—</dd></div>
+    </dl>
+    <p class="hint warn" id="ollamaHint" hidden>
+      Ollama is not answering on this machine. Start it, then press Refresh —
+      everything else here keeps working.
+    </p>
+  </section>
+
+  <!-- Kopplung -->
+  <p class="section-label">PAIR WITH QUARRY</p>
+  <section class="card">
+    <p class="hint">On your Mac, open Quarry → Settings → Ollama. This machine
+      appears on its own. Click it and type this code:</p>
+    <div class="code-row">
+      <output class="code" id="pairCode">······</output>
+      <div class="code-actions">
+        <button class="btn secondary" id="copyCodeBtn">Copy</button>
+        <button class="btn quiet" id="newCodeBtn">New code</button>
+      </div>
+    </div>
+    <p class="hint dim">The code is only good for pairing. Once paired, Quarry
+      keeps a longer key of its own — a new code does not throw it out.</p>
+  </section>
+
+  <!-- Netz -->
+  <p class="section-label">ON THE NETWORK</p>
+  <section class="card" id="networkCard">
+    <div class="row-top">
+      <svg class="ic" id="wallIcon" viewBox="0 0 16 16"><use href="#g-check"/></svg>
+      <span class="strong" id="wallLabel">Checking …</span>
+      <span class="spacer"></span>
+      <button class="btn primary" id="wallBtn" hidden>Open the port</button>
+    </div>
+    <p class="hint" id="wallHint" hidden></p>
+    <div class="cmd-wrap" id="wallCmdWrap" hidden>
+      <code class="cmd" id="wallCmd"></code>
+      <button class="btn quiet" id="copyCmdBtn">Copy</button>
+    </div>
+    <div class="hairline"></div>
+    <p class="hint dim">If Quarry does not find this machine by itself — some
+      routers block that — type one of these into Quarry by hand:</p>
+    <ul class="addresses" id="addresses"></ul>
+  </section>
+
+  <!-- Modelle -->
+  <p class="section-label">MODELS ON THIS MACHINE</p>
+  <div id="modelList" class="list"></div>
+
+  <section class="card">
+    <p class="hint">Fetch another model. The name is the one from
+      <span class="mono">ollama.com/library</span> — for example
+      <span class="mono">qwen3:8b</span>.</p>
+    <div class="pull-row">
+      <input class="field mono" id="pullName" placeholder="model:tag" spellcheck="false" autocomplete="off">
+      <button class="btn primary" id="pullBtn">Fetch</button>
+    </div>
+    <div id="pullProgress" hidden>
+      <div class="bar"><div class="bar-fill" id="pullBar"></div></div>
+      <p class="hint mono" id="pullStatus"></p>
+    </div>
+  </section>
+
+  <!-- Feineinstellungen -->
+  <details class="card fold">
+    <summary>
+      <span class="strong">Settings</span>
+      <svg class="ic chev" viewBox="0 0 16 16"><path d="M6.08 3.52 L10.56 8 L6.08 12.48"/></svg>
+    </summary>
+    <div class="fold-body">
+      <label class="field-label" for="nameField">What this machine is called in Quarry</label>
+      <div class="pull-row">
+        <input class="field" id="nameField" maxlength="40" spellcheck="false">
+        <button class="btn secondary" id="nameBtn">Rename</button>
+      </div>
+
+      <div class="hairline"></div>
+
+      <p class="hint dim">If the key ever leaks, replace it. Every Mac that is
+        paired right now will have to pair again.</p>
+      <button class="btn destructive" id="newTokenBtn">Replace the key</button>
+
+      <div class="hairline"></div>
+
+      <p class="hint dim">Outpost keeps running in the background after you
+        close this page — that is the point, so Quarry can reach it. To stop
+        it, come back here.</p>
+      <button class="btn secondary" id="quitBtn">Stop Outpost</button>
+
+      <div class="hairline"></div>
+      <dl class="details">
+        <div><dt>Settings file</dt><dd id="dConfig" class="mono small">—</dd></div>
+        <div><dt>Port</dt><dd id="dPort" class="mono">—</dd></div>
+      </dl>
+    </div>
+  </details>
+
+  <p class="footnote">Ollama itself stays on this machine and is never put on
+    the network. Only Quarry Outpost is reachable, and only with the key from
+    pairing. Traffic on your home network is not encrypted — the key protects
+    against use, not against reading.</p>
+
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

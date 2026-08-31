@@ -184,7 +184,7 @@ struct ComposerView: View {
     private var modelMenu: some View {
         QuarryMenu(width: 250) {
             HStack(spacing: 6) {
-                QuarryIcon(glyph: .model, size: 11)
+                QuarryIcon(glyph: chat.selectedModel?.glyph ?? .model, size: 11)
                 Text(chat.selectedModel?.label ?? "Choose model")
                     .lineLimit(1)
                 QuarryIcon(glyph: .chevron, size: 8, weight: 2)

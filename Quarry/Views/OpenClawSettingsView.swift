@@ -20,8 +20,7 @@ struct OpenClawSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsHeader(
                 title: "OpenClaw",
-                subtitle: "Quarry talks to a running OpenClaw gateway. The agent, its "
-                    + "tools and its skills stay over there.")
+                subtitle: "Connect Quarry to an OpenClaw gateway.")
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {

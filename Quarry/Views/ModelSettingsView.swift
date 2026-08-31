@@ -6,6 +6,9 @@ import SwiftUI
 /// davon auf, und dafür muss es ihn benennen können.
 enum SettingsSection: Hashable, CaseIterable, Identifiable {
     case models
+    /// Steht direkt hinter den Modellen, weil er sie füttert: was dort
+    /// angehakt wird, landet in derselben Liste.
+    case ollama
     case plugins
     case openClaw
     case appearance
@@ -15,6 +18,7 @@ enum SettingsSection: Hashable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .models: return "Models"
+        case .ollama: return "Ollama"
         case .plugins: return "Plugins"
         case .openClaw: return "OpenClaw"
         case .appearance: return "Look"
@@ -34,6 +38,11 @@ struct ModelSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
     @State private var editingModel: ModelProfile?
+    private let startsSettingsServices: Bool
+
+    init(startsSettingsServices: Bool = true) {
+        self.startsSettingsServices = startsSettingsServices
+    }
 
     var body: some View {
         @Bindable var state = state
@@ -55,6 +64,7 @@ struct ModelSettingsView: View {
             Group {
                 switch state.settingsSection {
                 case .models: modelSection
+                case .ollama: OllamaSettingsView(startsServices: startsSettingsServices)
                 case .plugins: PluginSettingsView()
                 case .openClaw: OpenClawSettingsView()
                 case .appearance: AppearanceSettingsView()
@@ -62,7 +72,7 @@ struct ModelSettingsView: View {
             }
             .transition(.opacity)
         }
-        .frame(width: 560, height: 430)
+        .frame(width: 680, height: 540)
         .background(Theme.surface)
         .quarryScheme()
         .animation(Theme.fade, value: state.settingsSection)
@@ -80,9 +90,7 @@ struct ModelSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsHeader(
                 title: "Models",
-                subtitle: "Anthropic, OpenAI, OpenRouter, Groq, a local Ollama — anything "
-                    + "speaking either API. Keys live in the keychain and are sent only to "
-                    + "their own endpoint.")
+                subtitle: "Choose the models available in chats.")
 
             if state.models.isEmpty {
                 SettingsEmpty(
@@ -122,7 +130,7 @@ private struct ModelRow: View {
     var body: some View {
         let credential = state.modelKey(for: model)
         HStack(spacing: 10) {
-            QuarryIcon(glyph: .model, size: 15)
+            QuarryIcon(glyph: model.glyph, size: 15)
                 .foregroundStyle(active ? Theme.accent : Theme.textTertiary)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -426,16 +434,18 @@ private struct ContextWindowMenu: View {
 
 struct SettingsHeader: View {
     var title: String
-    var subtitle: String
+    var subtitle: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
-            Text(subtitle)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)

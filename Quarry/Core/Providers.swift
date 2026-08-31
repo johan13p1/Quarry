@@ -76,6 +76,19 @@ struct Provider: Identifiable, Hashable, Sendable {
 
 extension Provider {
 
+    /// Kennung des lokalen Ollama. Steht als Konstante da, weil an ihr
+    /// hängt, welche Profile aus dem Ollama-Bereich stammen.
+    static let ollamaID = "ollama"
+
+    /// Kennung eines Ollama hinter einem Quarry Outpost.
+    ///
+    /// Ein eigener Anbieter, nicht derselbe wie oben, und der Unterschied
+    /// ist genau einer: Das Ollama auf diesem Mac will keinen Schlüssel, das
+    /// hinter einem Outpost verlangt einen. Beides in einen Eintrag zu
+    /// zwängen hieße, die Regel aufzuweichen, die verhindert, dass ein
+    /// gespeicherter Schlüssel an einen schlüssellosen Endpunkt gerät.
+    static let outpostID = "outpost"
+
     /// Voreinstellung des Dialogs.
     static let anthropic = Provider(
         id: "anthropic",
@@ -279,6 +292,18 @@ extension Provider {
             keysURL: nil,
             exampleModel: "llama3.3",
             needsKey: false),
+
+        Provider(
+            id: outpostID,
+            name: "Quarry Outpost",
+            kind: .local,
+            flavor: .openAI,
+            // Leer: Die Adresse gehört dem einzelnen Rechner, nicht dem
+            // Anbieter — jeder Outpost im Netz hat seine eigene.
+            baseURL: "",
+            note: "Ollama on another machine at home, through Quarry Outpost.",
+            keysURL: nil,
+            exampleModel: "qwen3:8b"),
 
         Provider(
             id: "lmstudio",

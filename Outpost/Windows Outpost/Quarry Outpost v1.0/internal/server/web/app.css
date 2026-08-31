@@ -1,0 +1,313 @@
+/* Quarrys Farb- und Maßwelt, übertragen.
+ *
+ * Die Zahlen sind nicht neu erfunden: Leitton, Flächen und Abstände stehen
+ * so in Theme.swift und Appearance.swift. Farbig ist genau eine Sache — der
+ * Leitton. Was daneben Farbe trägt, trägt sie als Bedeutung: Orange warnt,
+ * Grün heißt fertig. */
+
+:root {
+  /* Iris — Quarrys Vorgabeton, hsb(258°, 55%, 76%). */
+  --accent: #7757c2;
+  --accent-soft: rgb(119 87 194 / 0.16);
+  --accent-glow: rgb(119 87 194 / 0.30);
+  --warning: #e07547;
+  --warning-soft: rgb(224 117 71 / 0.16);
+  --added: #6bb87a;
+
+  --surface: #ececec;
+  --ink: 0 0 0;
+  --raised: rgb(var(--ink) / 0.045);
+  --sunken: rgb(var(--ink) / 0.075);
+  --hairline: rgb(var(--ink) / 0.10);
+  --text: rgb(var(--ink) / 1);
+  --text-2: rgb(var(--ink) / 0.62);
+  --text-3: rgb(var(--ink) / 0.40);
+  --lift: rgb(var(--ink) / 0.07);
+
+  --corner: 10px;
+  --fade: 0.15s ease-out;
+  /* Nachbau von Quarrys Federn: kurz und straff, bzw. gleitend. */
+  --snap: 0.28s cubic-bezier(0.2, 0.9, 0.25, 1);
+  --glide: 0.34s cubic-bezier(0.25, 0.8, 0.3, 1);
+
+  --sans: -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #323232;
+    --ink: 255 255 255;
+    --accent: #8f74d4;
+    --accent-soft: rgb(143 116 212 / 0.18);
+    --accent-glow: rgb(143 116 212 / 0.32);
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* Das hidden-Attribut setzt display:none nur in der Browser-Vorgabe. Jede
+ * eigene display-Regel schlägt sie — und dann steht eine ausgeblendete
+ * Zeile trotzdem da. Diese Regel stellt die Absicht wieder her. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 26px 20px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* --- Kopf ------------------------------------------------------------- */
+
+.head { margin-bottom: 4px; }
+.head h1 { margin: 0 0 5px; font-size: 19px; font-weight: 600; letter-spacing: -0.2px; }
+.sub { margin: 0; font-size: 11.5px; color: var(--text-2); line-height: 1.45; max-width: 46em; }
+
+/* Kleine, gesperrte Versalien — Quarrys sectionLabel(). */
+.section-label {
+  margin: 12px 0 -2px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  color: var(--text-3);
+}
+
+/* --- Karte ------------------------------------------------------------ */
+
+.card {
+  padding: 12px;
+  border-radius: var(--corner);
+  background: var(--raised);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.row-top { display: flex; align-items: center; gap: 8px; }
+.spacer { flex: 1; }
+.strong { font-size: 13px; font-weight: 500; }
+.hairline { height: 1px; background: var(--hairline); opacity: 0.5; }
+
+.hint { margin: 0; font-size: 11px; color: var(--text-2); line-height: 1.45; }
+.hint.dim { font-size: 10.5px; color: var(--text-3); }
+.hint.warn { color: var(--warning); }
+.footnote {
+  margin: 6px 2px 0;
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.mono { font-family: var(--mono); }
+.small { font-size: 10px; }
+
+/* Der Punkt vor dem Zustand. */
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; transition: background var(--fade); }
+.dot.on { background: var(--accent); }
+.dot.off { background: var(--warning); }
+.dot.busy { background: var(--accent); animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+/* --- Angabenliste ----------------------------------------------------- */
+
+.details { margin: 0; display: flex; flex-direction: column; gap: 5px; }
+.details > div { display: flex; gap: 8px; align-items: baseline; }
+.details dt { width: 96px; flex: none; font-size: 11px; color: var(--text-3); }
+.details dd { margin: 0; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
+
+/* --- Glyphen ---------------------------------------------------------- */
+
+.ic {
+  width: 15px; height: 15px; flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ic.sm { width: 12px; height: 12px; }
+.ic.chev { width: 11px; height: 11px; stroke-width: 2; color: var(--text-3); transition: transform var(--glide); }
+
+/* --- Knöpfe ----------------------------------------------------------- */
+
+.btn {
+  font: 500 12.5px var(--sans);
+  padding: 6px 13px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--fade), transform var(--snap), opacity var(--fade);
+}
+.btn:active { transform: scale(0.96); }
+.btn:disabled { opacity: 0.4; cursor: default; transform: none; }
+
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.07); }
+.btn.primary:active:not(:disabled) { background: rgb(119 87 194 / 0.82); }
+
+.btn.secondary { background: var(--raised); border-color: var(--hairline); }
+.btn.secondary:hover:not(:disabled) { background: var(--lift); }
+
+.btn.quiet { color: var(--text); }
+.btn.quiet:hover:not(:disabled) { background: var(--lift); }
+
+.btn.destructive { background: rgb(224 117 71 / 0.08); color: var(--warning); border-color: rgb(224 117 71 / 0.35); align-self: flex-start; }
+.btn.destructive:hover:not(:disabled) { background: rgb(224 117 71 / 0.13); }
+
+/* --- Kopplungscode ---------------------------------------------------- */
+
+.code-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.code {
+  font-family: var(--mono);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 6px;
+  padding: 9px 14px 9px 20px;
+  border-radius: var(--corner);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-glow);
+  color: var(--accent);
+  user-select: all;
+}
+.code-actions { display: flex; gap: 6px; }
+
+/* --- Adressen und Befehle --------------------------------------------- */
+
+.addresses { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.addresses li {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--fade);
+}
+.addresses li:hover { background: var(--lift); }
+
+.cmd-wrap { display: flex; align-items: center; gap: 6px; }
+.cmd {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--sunken);
+  color: var(--text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* --- Modellzeilen ----------------------------------------------------- */
+
+.list { display: flex; flex-direction: column; gap: 6px; }
+
+.model {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--corner);
+  border: 1px solid var(--hairline);
+  transition: background var(--fade);
+}
+.model:hover { background: var(--raised); }
+.model .ic { color: var(--text-3); }
+
+.model-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.model-name { font-size: 13px; font-weight: 500; }
+.model-detail { font-size: 10.5px; color: var(--text-2); }
+
+.chip {
+  font-size: 10.5px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--text-3);
+  flex: none;
+}
+.chip.warn { color: var(--warning); }
+.chip.on { color: var(--accent); background: var(--accent-soft); }
+
+.icon-btn {
+  border: 0; background: transparent; cursor: pointer;
+  color: var(--text-3); padding: 4px; border-radius: 6px;
+  opacity: 0.4; transition: opacity var(--fade), background var(--fade), color var(--fade);
+  display: flex;
+}
+.model:hover .icon-btn { opacity: 1; }
+.icon-btn:hover { background: var(--lift); color: var(--warning); }
+
+.empty { padding: 14px 12px; text-align: left; }
+
+/* --- Felder ----------------------------------------------------------- */
+
+.pull-row { display: flex; gap: 8px; }
+.field {
+  flex: 1;
+  font: 12px var(--sans);
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--sunken);
+  color: var(--text);
+  min-width: 0;
+}
+.field.mono { font-family: var(--mono); font-size: 11.5px; }
+.field:focus { outline: none; border-color: var(--accent-glow); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field-label { font-size: 10.5px; color: var(--text-3); }
+
+/* --- Fortschritt ------------------------------------------------------ */
+
+.bar { height: 5px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+.bar-fill { height: 100%; width: 0; border-radius: 999px; background: var(--accent); transition: width var(--glide); }
+
+/* --- Aufklappen ------------------------------------------------------- */
+
+.fold { padding: 0; }
+.fold summary {
+  display: flex; align-items: center; gap: 6px;
+  padding: 12px; cursor: pointer; list-style: none;
+}
+.fold summary::-webkit-details-marker { display: none; }
+.fold[open] summary .chev { transform: rotate(90deg); }
+.fold-body { display: flex; flex-direction: column; gap: 9px; padding: 0 12px 12px; }
+
+/* --- Meldung ---------------------------------------------------------- */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  padding: 8px 15px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.22);
+  animation: rise var(--glide);
+}
+.toast.warn { background: var(--warning); }
+@keyframes rise { from { opacity: 0; transform: translate(-50%, 6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

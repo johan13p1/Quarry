@@ -16,6 +16,15 @@ enum Persistence {
         /// Ob der OpenClaw-Bereich eingeschaltet ist. Fehlt der Schlüssel —
         /// alte Bestände, frische Installation —, gilt „aus“.
         var openClaw: Bool?
+        /// Wo Ollama lauscht, wenn es nicht die Vorgabe ist. Optional wie
+        /// alles hier: fehlt der Schlüssel, gilt localhost.
+        var ollamaHost: String?
+        /// Rechner im Heimnetz, mit denen dieser Mac gekoppelt ist. Nur Name
+        /// und Adresse — die Schlüssel liegen in der Keychain.
+        var outposts: [StoredOutpost]?
+        /// Welcher davon gerade den Ollama-Bereich füllt. Fehlt er, ist es
+        /// das Ollama auf diesem Mac.
+        var selectedOutpost: String?
         /// Ob der Hinweis auf Graphify schon einmal dastand. Er kommt genau
         /// einmal; wer ihn wegklickt, soll ihn nicht beim nächsten Start
         /// wiedersehen.

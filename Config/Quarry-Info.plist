@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- Seit Sonoma verlangt macOS eine eigene Freigabe, bevor eine App im
+         lokalen Netz suchen oder sprechen darf — unabhängig von der Sandbox.
+         Ohne diesen Text erscheint kein Dialog, und die Suche nach Outposts
+         bliebe still leer. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Quarry looks for Quarry Outpost on your home network, so it can use the Ollama running on another machine.</string>
+    <!-- Und ohne diese Liste gäbe Bonjour die Dienste nicht heraus. -->
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_quarry-outpost._tcp</string>
+    </array>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

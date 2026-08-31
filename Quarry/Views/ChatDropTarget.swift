@@ -86,6 +86,14 @@ final class ChatDropFeedback {
 
     func clear() { kind = nil }
 
+    /// Vor macOS 26 gibt es keine Sitzungskennung. Dort reicht der erste
+    /// Eintritt nach einem abgeschlossenen Drop als Beginn der nächsten
+    /// AppKit-Drag-Sitzung.
+    func beginLegacySessionIfNeeded() {
+        guard completed else { return }
+        begin()
+    }
+
     func finish(generation expected: Int? = nil) {
         guard expected == nil || expected == generation else { return }
         completed = true
@@ -102,6 +110,7 @@ private struct ChatDropDelegate: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
+        if #unavailable(macOS 26.0) { feedback.beginLegacySessionIfNeeded() }
         feedback.target(receiver.kind(of: providers(in: info)))
     }
 
@@ -136,7 +145,6 @@ private struct ChatDropTarget: ViewModifier {
     @Environment(AppState.self) private var state
     @Environment(\.chatPaneID) private var paneID
     @State private var feedback = ChatDropFeedback()
-    @State private var sessionID: DropSession.ID?
     @Binding var fileTargeted: Bool
     var canAcceptFiles: Bool
     var onFiles: ([URL]) -> Bool
@@ -163,17 +171,7 @@ private struct ChatDropTarget: ViewModifier {
                     onFiles: onFiles,
                     onError: onError),
                 feedback: feedback))
-            .onDropSessionUpdated { session in
-                if sessionID != session.id {
-                    sessionID = session.id
-                    feedback.begin()
-                }
-                switch session.phase {
-                case .ended, .dataTransferCompleted: feedback.finish()
-                case .exiting: feedback.clear()
-                default: break
-                }
-            }
+            .trackChatDropSession(feedback)
             .onChange(of: feedback.kind) { _, kind in
                 fileTargeted = kind == .file
             }
@@ -198,6 +196,40 @@ private struct ChatDropTarget: ViewModifier {
                     .allowsHitTesting(false)
                 }
             }
+    }
+}
+
+/// Die präzise Sitzungsbeobachtung ist neu in macOS 26. In älteren Systemen
+/// übernimmt der Drop-Delegate den einfacheren Lebenszyklus, statt den ganzen
+/// Drop-Bereich für das niedrigere Deployment Target unbaubar zu machen.
+@available(macOS 26.0, *)
+private struct ChatDropSessionModifier: ViewModifier {
+    let feedback: ChatDropFeedback
+    @State private var sessionID: DropSession.ID?
+
+    func body(content: Content) -> some View {
+        content.onDropSessionUpdated { session in
+            if sessionID != session.id {
+                sessionID = session.id
+                feedback.begin()
+            }
+            switch session.phase {
+            case .ended, .dataTransferCompleted: feedback.finish()
+            case .exiting: feedback.clear()
+            default: break
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func trackChatDropSession(_ feedback: ChatDropFeedback) -> some View {
+        if #available(macOS 26.0, *) {
+            modifier(ChatDropSessionModifier(feedback: feedback))
+        } else {
+            self
+        }
     }
 }
 

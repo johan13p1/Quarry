@@ -23,11 +23,22 @@ late drag updates during pane insertion. They use private pasteboards, not the
 user's clipboard or mouse.
 Model tests cover persisted ordering, native menu drops, in-place editing,
 retained chat/team/context references, endpoint validation, and failed key updates.
+Local models cover joining the list with the window Ollama reports instead of the
+family guess, keeping the assumption when nothing is reported, telling the same
+model on two machines apart, rejected addresses, and reading the window out of
+`/api/show` — a pinned `num_ctx` ahead of what the weights allow. The reported
+values are fixtures; no Ollama is contacted.
+Outpost tests cover the split between a keyless local Ollama and a keyed
+outpost, remembering a paired machine across restarts, recognising one that
+changed address by its id, letting go of one that is forgotten, and switching
+endpoint, key and provider together. They use invented addresses and never
+open a connection, announce a service, or write a key.
 Key writes are injected fixtures; real credentials are never changed.
 Transcript tests cover compact long-task layouts, per-file aggregation, failed
 and unfinished edits, multi-file patches, retained details and stable turn IDs.
 The optional `--render` writes native three-column and
-narrow/overflow layout snapshots, plus the model picker, settings and editor.
+narrow/overflow layout snapshots, plus the model picker, model/Ollama settings
+and editor. The Ollama snapshot keeps discovery and network checks disabled.
 They also render the compact activity card in wide/narrow panes and its review.
 All persistence is redirected to a fresh
 temporary directory before app state is created; tests never connect to gateways,

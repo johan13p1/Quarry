@@ -76,6 +76,21 @@ final class AppState {
     /// Agenten, nicht an seiner Stelle: derselbe Verlauf, dieselbe Leiste,
     /// aber die Arbeit macht drüben das Gateway.
     let openClaw = OpenClawHub()
+
+    /// Das Ollama auf diesem Rechner. Steht neben den Anbietern im Netz,
+    /// nicht über ihnen: was von hier in die Modellliste wandert, ist danach
+    /// ein Profil wie jedes andere.
+    let ollama = OllamaService()
+
+    /// Die Suche nach Outposts im Heimnetz. Sie läuft nur, solange der
+    /// Ollama-Bereich offen ist — im Hintergrund zu horchen, während niemand
+    /// hinsieht, hätte keinen Zweck.
+    let outpostBrowser = OutpostBrowser()
+    /// Rechner, mit denen schon gekoppelt wurde.
+    var outposts: [StoredOutpost] = []
+    /// Welcher davon gerade dranhängt. `nil` heißt: das Ollama auf diesem Mac.
+    var selectedOutpostID: String?
+
     let graphify = Graphify()
 
     /// Agent-Modus: das gewählte Modell führt, die Mannschaft bekommt
@@ -170,14 +185,52 @@ final class AppState {
     init() {
         projects = Persistence.load([Project].self, from: Persistence.projectsFile) ?? []
         conversations = Persistence.load([Conversation].self, from: Persistence.conversationsFile) ?? []
-        models = Persistence.load([ModelProfile].self, from: Persistence.modelsFile) ?? []
+        let storedModels = Persistence.load([ModelProfile].self, from: Persistence.modelsFile) ?? []
+        // Ein Outpost ist eine laufende Verbindung, kein dauerhaft erreichbarer
+        // Anbieter. Alte Fassungen haben seine Modelle trotzdem gespeichert;
+        // nach einem IP-Wechsel erschien derselbe Name deshalb noch einmal.
+        // Beim Start bleiben nur dauerhafte Profile übrig.
+        models = storedModels.filter { !$0.isOutpost }
+        let availableModelIDs = Set(models.map(\.id))
+        let fallbackModelID = models.first?.id
+        var repairedConversations = false
+        for index in conversations.indices {
+            guard let modelID = conversations[index].modelID,
+                  !availableModelIDs.contains(modelID)
+            else { continue }
+            conversations[index].modelID = fallbackModelID
+            repairedConversations = true
+        }
+        if storedModels.count != models.count {
+            Persistence.save(models, to: Persistence.modelsFile)
+        }
+        if repairedConversations {
+            Persistence.save(conversations, to: Persistence.conversationsFile)
+        }
         let settings = Persistence.load(Persistence.Settings.self, from: Persistence.settingsFile)
             ?? Persistence.Settings()
-        selectedModelID = settings.selectedModelID ?? models.first?.id
-        agentTeam = Set(settings.agentTeam ?? [])
+        selectedModelID = settings.selectedModelID.flatMap {
+            availableModelIDs.contains($0) ? $0 : nil
+        } ?? fallbackModelID
+        agentTeam = Set(settings.agentTeam ?? []).intersection(availableModelIDs)
         storedOpenClawEnabled = settings.openClaw ?? false
         openClaw.isSuspended = !storedOpenClawEnabled
         sawGraphifyHint = settings.sawGraphifyHint ?? false
+        outposts = settings.outposts ?? []
+        // Erst der gekoppelte Rechner, dann eine frei eingetragene Adresse:
+        // Wer zuletzt einen Outpost benutzt hat, soll ihn wiederfinden, samt
+        // Schlüssel. Ist der Schlüssel weg, fällt es auf dieses Ollama
+        // zurück, statt an eine Adresse zu klopfen, die einen verlangt.
+        if let savedID = settings.selectedOutpost,
+           let outpost = outposts.first(where: { $0.id == savedID }),
+           let token = Keychain.get(account: outpost.keychainAccount) {
+            ollama.use(
+                host: outpost.host, token: token,
+                outpostID: outpost.id, outpostName: outpost.name)
+            selectedOutpostID = outpost.id
+        } else if let savedHost = settings.ollamaHost {
+            ollama.use(host: savedHost)
+        }
         // Einmalige Übernahme: Chats aus älteren Fassungen kennen weder
         // Berechtigung noch Agent-Modus — beide hingen bisher global hier in
         // den Settings. Sie erben die bislang geltenden Werte, danach gilt
@@ -550,7 +603,8 @@ final class AppState {
         apiKey: String,
         flavor: APIFlavor = .anthropic,
         baseURL: String = "",
-        providerID: String? = nil
+        providerID: String? = nil,
+        outpostID: String? = nil
     ) -> Bool {
         let trimmedID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -581,7 +635,8 @@ final class AppState {
             displayName: trimmedLabel.isEmpty ? nil : trimmedLabel,
             flavor: flavor,
             baseURL: effectiveURL.isEmpty ? nil : effectiveURL,
-            providerID: providerID)
+            providerID: providerID,
+            outpostID: outpostID)
 
         if !trimmedKey.isEmpty,
            let failure = Keychain.set(trimmedKey, account: profile.keychainAccount) {
@@ -651,6 +706,16 @@ final class AppState {
     }
 
     func modelKey(for profile: ModelProfile) -> Keychain.Lookup {
+        // Outpost-Modelle leben nur, solange genau diese Leitung online ist.
+        // Ihr Schlüssel gehört dem gekoppelten Rechner und wird nicht noch
+        // einmal je flüchtigem Modellprofil in die Keychain kopiert.
+        if profile.isOutpost {
+            guard profile.outpostID == ollama.outpostID,
+                  profile.resolvedBaseURL == ollama.apiBaseURL,
+                  !ollama.token.isEmpty
+            else { return .missing }
+            return .found(ollama.token)
+        }
         // Editing a remote profile into a keyless local endpoint must never
         // send its previous provider's saved credential to that endpoint.
         if profile.provider?.needsKey == false { return .found("") }
@@ -722,17 +787,27 @@ final class AppState {
     }
 
     func persistModels() {
-        Persistence.save(models, to: Persistence.modelsFile)
+        // Modelle eines Outposts sind die momentane Sicht auf einen anderen
+        // Rechner. Sie würden nach einem Neustart oder einer neuen IP zu
+        // veralteten, doppelten Einträgen werden und gehören nicht auf Platte.
+        Persistence.save(models.filter { !$0.isOutpost }, to: Persistence.modelsFile)
     }
 
     func persistSettings() {
+        let durableSelectedModelID = selectedModel.flatMap { model in
+            model.isOutpost ? models.first(where: { !$0.isOutpost })?.id : model.id
+        }
         Persistence.save(
             Persistence.Settings(
-                selectedModelID: selectedModelID,
+                selectedModelID: durableSelectedModelID,
                 permissionLevel: permissionLevel,
                 agentMode: agentModeEnabled,
                 agentTeam: Array(agentTeam),
                 openClaw: openClawEnabled,
+                ollamaHost: ollama.outpostID == nil && ollama.host != OllamaService.defaultHost
+                    ? ollama.host : nil,
+                outposts: outposts.isEmpty ? nil : outposts,
+                selectedOutpost: selectedOutpostID,
                 sawGraphifyHint: sawGraphifyHint),
             to: Persistence.settingsFile)
     }

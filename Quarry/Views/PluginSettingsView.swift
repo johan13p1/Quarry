@@ -10,8 +10,7 @@ struct PluginSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsHeader(
                 title: "Plugins",
-                subtitle: "MCP servers add tools to every chat. They run as programs "
-                    + "on this Mac with your rights.")
+                subtitle: "Add tools from MCP servers running on this Mac.")
 
             ScrollView {
                 VStack(spacing: 6) {

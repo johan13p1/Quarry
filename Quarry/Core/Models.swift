@@ -55,6 +55,12 @@ struct ModelProfile: Identifiable, Codable, Hashable {
     /// Optional, weil Einträge aus älteren Fassungen keinen kennen; die
     /// erkennt `provider` am Endpunkt wieder.
     var providerID: String?
+    /// Von welchem Outpost dieses Modell stammt.
+    ///
+    /// Das Profil lebt nur für die aktuelle Verbindung und wird nicht
+    /// gespeichert. Die stabile Kennung trennt trotzdem zwei Rechner mit
+    /// demselben Modellnamen innerhalb dieser Sitzung.
+    var outpostID: String?
     /// Selbst gesetzte Größe des Kontextfensters. `nil` heißt: die Annahme
     /// gilt. Optional, weil ältere Profile das Feld nicht kennen — und weil
     /// „nicht gesetzt“ etwas anderes ist als „auf den Vorgabewert gesetzt“:
@@ -78,6 +84,23 @@ struct ModelProfile: Identifiable, Codable, Hashable {
     /// Woher die Antworten kommen — Anbietername, sonst der blanke Host.
     var providerLabel: String {
         provider?.name ?? URL(string: resolvedBaseURL)?.host ?? resolvedBaseURL
+    }
+
+    /// Kommt dieses Profil aus dem Ollama-Bereich? Das schließt einen
+    /// Outpost ein: Dahinter steht dasselbe Ollama, nur auf einem anderen
+    /// Rechner — für die Liste ist das kein Unterschied.
+    var isOllama: Bool {
+        providerID == Provider.ollamaID || providerID == Provider.outpostID
+    }
+
+    /// Steht dieses Modell auf einem anderen Rechner im Heimnetz?
+    var isOutpost: Bool { providerID == Provider.outpostID }
+
+    /// Das Zeichen vor dem Namen in den Listen. So bleibt sichtbar, ob Ollama
+    /// auf diesem Mac oder hinter einem Quarry Outpost läuft.
+    var glyph: Glyph {
+        if isOutpost { return .outpost }
+        return isOllama ? .ollama : .model
     }
 
     /// Kopfzeilen, die dieser Anbieter über den Schlüssel hinaus erwartet.
