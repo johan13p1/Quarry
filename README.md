@@ -4,7 +4,7 @@
 
 Quarry puts cloud models, local models, agents and project tools in one calm Mac app. Ask a question, hand over a real task, or let a team of models work through it together.
 
-![Quarry workspace with projects, conversations and a native chat composer](docs/screenshots/workspace.png)
+![Quarry's current workspace with projects, OpenClaw and a native chat composer](docs/screenshots/home.png)
 
 ## Built to do the work
 
@@ -20,7 +20,7 @@ Quarry speaks the two APIs the field settled on — Anthropic Messages and OpenA
 
 There is no built-in list to go stale. Paste a key and Quarry asks the provider which models it opens. Or point it at your own hardware instead — a local Ollama, LM Studio, llama.cpp or vLLM, or an Outpost on another machine in your network.
 
-![Quarry's model list, with models from a local Ollama and from cloud providers side by side](docs/screenshots/models.png)
+![Quarry's current model list with Ollama and cloud models side by side](docs/screenshots/models.png)
 
 ## Connect the rest of your stack
 
@@ -31,9 +31,7 @@ There is no built-in list to go stale. Paste a key and Quarry asks the provider 
 
 ## See the work, not just the answer
 
-| Chat and file changes | OpenClaw integration |
-| --- | --- |
-| [![A completed Quarry task with tool activity and changed files](docs/screenshots/chat-and-changes.png)](docs/screenshots/chat-and-changes.png) | [![OpenClaw connected inside Quarry](docs/screenshots/openclaw.png)](docs/screenshots/openclaw.png) |
+![Quarry working through a project task and presenting its file changes](docs/screenshots/task.png)
 
 ## Quarry Outpost
 
