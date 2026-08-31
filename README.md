@@ -2,7 +2,7 @@
 
 **Your models. Your tools. One native AI workbench for macOS.**
 
-Quarry brings cloud models, local models, agents, project tools and plugins into one calm Mac app. Ask a question, hand over a real task, or let a team of models work through it together.
+Quarry puts cloud models, local models, agents and project tools in one calm Mac app. Ask a question, hand over a real task, or let a team of models work through it together.
 
 ![Quarry workspace with projects, conversations and a native chat composer](docs/screenshots/workspace.png)
 
@@ -14,15 +14,13 @@ Quarry brings cloud models, local models, agents, project tools and plugins into
 | **Tools that stay under control**<br>Use the terminal, file editing and MCP tools with read-only, ask-before-write or fully allowed permissions. | **Several chats, side by side**<br>Open local and OpenClaw conversations in split panes, move between projects and keep every thread close. |
 | **More than text**<br>Drop in images, PDFs, code and text files. Dictate prompts, hear answers and watch context and token usage as work progresses. | **Native and local-first**<br>SwiftUI, Keychain-protected API keys, local conversation storage and a UI that feels at home on macOS. |
 
-## Bring the models you actually want
+## Any model you can get a key for
 
-Quarry speaks Anthropic and OpenAI-compatible APIs, so one workspace can cover the big labs, fast inference hosts and your own machines.
+Quarry speaks the two APIs the field settled on — Anthropic Messages and OpenAI Chat Completions. Nearly every provider speaks one of them, so nearly every model is one key away: the frontier labs, the fast inference hosts, the routers that carry hundreds of models on a single key, and whatever ships next month.
 
-| Model makers | Routers and hosts | On your machines |
-| --- | --- | --- |
-| Anthropic · OpenAI · Google AI Studio · xAI · Mistral · DeepSeek · Z.AI · Moonshot | OpenRouter · Groq · Cerebras · Together AI · Fireworks · DeepInfra · NVIDIA NIM · Perplexity | Ollama · LM Studio · llama.cpp · vLLM · Quarry Outpost |
+There is no built-in list to go stale. Paste a key and Quarry asks the provider which models it opens. Or point it at your own hardware instead — a local Ollama, LM Studio, llama.cpp or vLLM, or an Outpost on another machine in your network.
 
-Custom Anthropic-compatible and OpenAI-compatible endpoints work too. Model catalogs can be fetched from the provider, while local Ollama models can be downloaded and managed directly in Quarry.
+![Quarry's model list, with models from a local Ollama and from cloud providers side by side](docs/screenshots/models.png)
 
 ## Connect the rest of your stack
 
@@ -37,13 +35,13 @@ Custom Anthropic-compatible and OpenAI-compatible endpoints work too. Model cata
 | --- | --- |
 | [![A completed Quarry task with tool activity and changed files](docs/screenshots/chat-and-changes.png)](docs/screenshots/chat-and-changes.png) | [![OpenClaw connected inside Quarry](docs/screenshots/openclaw.png)](docs/screenshots/openclaw.png) |
 
-<img src="docs/brand/outpost-mark.svg" width="230" align="right" alt="Quarry Outpost radio beacon">
-
 ## Quarry Outpost
+
+<img src="docs/brand/outpost-mark.svg" width="230" align="right" alt="Quarry Outpost radio beacon">
 
 **Run the model where the power is. Use it where the work is.**
 
-Outpost makes the Ollama on another Mac or Windows PC appear inside Quarry over your home network. Quarry discovers the machine automatically, pairs with a six-character code and shows its models beside the ones running locally—no IP address to remember and no need to expose Ollama itself.
+Outpost makes the Ollama on another Mac or Windows PC appear inside Quarry over your home network. Quarry discovers the machine automatically, pairs with a six-character code and shows its models beside the ones running locally — no IP address to remember and no need to expose Ollama itself.
 
 `Quarry on Mac` ↔ `trusted home network` ↔ `Outpost + Ollama`
 
